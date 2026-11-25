@@ -11,7 +11,7 @@
 
 ESP32-S3 固件：USB CDC 串口接收命令 → 四路总线舵机（FTServo 位置模式）驱动四绳平台 x/y 运动 + TB6612 驱动两相四线步进电机独立进给；按请求由 DIAG 返回完整反馈，动作事件即时回复。
 
-**范围外（本期不做）：** 张力控制/监测、进给毫米换算与软限位、自动原点归位、连续自动轨迹。
+**范围外（本期不做）：** 实测绳张力闭环、进给毫米换算与软限位、自动原点归位、连续自动轨迹。当前用舵机Load实现终点张紧及START停稳后补紧，Load不等于实测绳张力。
 
 ## 2. 交付物与文件结构
 
@@ -19,6 +19,9 @@ ESP32-S3 固件：USB CDC 串口接收命令 → 四路总线舵机（FTServo �
 src/main.cpp              入口：引脚初始化、任务创建、定时器配置
 include/project_config.h  全部可调参数（引脚、ID、模型尺寸、k、速度、阈值）
 include/kinematics.h      运动学 C++ 移植（纯计算，无硬件依赖）
+include/zero_reference.h  上电 ZERO 预设校验与参考加载（纯计算，无舵机操作）
+include/workspace.h       MOVE正方形目标活动范围校验（解析端与执行端共用）
+include/load_hold.h       START停稳后低载触发、补紧与累计行程/超时/过载保护（纯计算）
 include/device_math.h     多圈符号-幅值解码 + 多圈范围钳制（decodeSignMag/clampMultiTurn），native 单测覆盖
 include/servo_bus.h/.cpp  FTServo 封装（同步读/写、转矩、PING、反馈采集）
 include/stepper.h/.cpp    步进相序表、硬件定时器 ISR、计步与事件
@@ -111,6 +114,7 @@ USB_TASK_PERIOD_MS 1, USB_TASK_PRIO 2, MOTION_TASK_PERIOD_MS 20, MOTION_TASK_PRI
 // 判定阈值
 FEEDBACK_STALE_TICKS 3, MOVE_DONE_TOL_COUNTS 2, FWD_KIN_TOL_MM 2.0f  // 过期=连续 3 拍 syncRead 失败
 MOVE_APPROACH_TOL_COUNTS 5, MOVE_STILL_SPEED_REG 50       // 正式移动终点计数容差 / MOVE停稳速度幅值上限
+MOVE_RELAX_TOL_COUNTS 5, MOVE_TENSION_TOL_COUNTS 10      // 放绳窗口 / 张紧Load不足时允许追加目标的窗口
 JOG_MAX_DELTA_COUNTS 2048               // JOG·PAIR |delta| 上限
 SERVO_STALL_LOAD_PCT 80, SERVO_STALL_TICKS 3                // PAIR/JOG 堵转保护（P3.5 空载基线后回填）
 ```
@@ -138,7 +142,7 @@ int  readLoad(uint8_t id); int readVoltage(uint8_t id); int readTemp(uint8_t id)
 ```
 
 - **多圈绝对位置模式（核心设计，替代软件解卷）：** 舵机内存表地址 9/11（最小/最大角度限制）同为 0 时进入多圈模式，反馈/目标均为**符号-幅值**（bit15=方向、bits0..14=幅值 0..30719，即 ±7.5 圈），圈数由舵机固件维护——固件不再做软件解卷、解卷帧、跨圈方向位分段。`init()` 自动检测并按需写 EPROM 启用（unLockEprom→写 0→LockEprom→读回校验），`multiTurnMask` 记录逐路结果；四路未全部启用时 ZERO/MOVE 回 `NO_MULTITURN`，JOG/PAIR 降级为单圈 0..4095。
-  - **掉电圈数不保存：** 上电后舵机只反映当前单圈绝对位置 → 必须重新 ZERO；运行期间断线/短时丢包**不丢圈数**，恢复后直接可用（无需重 ZERO，进 DEBUG 也不作废参考）。
+  - **掉电圈数不保存：** 舵机上电后只反映当前单圈绝对位置；固定 ZERO 预设不能恢复多圈圈数，计数坐标不匹配时必须重新 ZERO。仅 ESP32 重启会加载配置预设；运行期间断线/短时丢包**不丢圈数**，恢复后直接可用（无需重 ZERO，进 DEBUG 也不作废参考）。
   - **软限位：** 多圈模式下舵机不再限制行程，JOG/PAIR 在软件侧兜底——目标相对参考（已 ZERO 用 zeroRef，否则用上电快照 posAtInit）超出 `SERVO_TRAVEL_LIMIT_COUNTS(4096)` 回 `ERR,*,OUT_OF_RANGE`。
   - 本项目全工作空间绳长跨度 ≈ 7013 counts ≈ 1.71 圈，远在 ±7.5 圈内；MOVE 目标经 `clampMultiTurn` 钳制为双保险。
   - 20 ms 周期反馈采样不再需要软件解卷的采样上限检查（圈数由舵机固件维护）。
@@ -171,11 +175,13 @@ P3 一结束就做，只需秒表，不需要完整机构（单路空载即可�
 
 **状态机：** 上电 STANDBY；INIT / START / DEBUG / STANDBY 四个模式均可由命令切换，STANDBY 是上电默认态、也是任意模式的返回目标（guide §7 已对齐为四状态）。
 
+**上电 ZERO 预设：** `project_config.h` 集中定义 `ZERO_PRESET_ENABLE=1`、`ZERO_PRESET_COUNTS={290,816,853,3634}`、`ZERO_PRESET_X_MM=0`、`ZERO_PRESET_Y_MM=0`。`setup()` 在创建两核任务前仅加载一次，校验四路计数在±30719内、模型及参考姿态有效，再由模型生成参考绳长并置 `zeroed=true`；成功输出 `OK,ZERO,PRESET`，配置无效输出 `ERR,ZERO_PRESET,INVALID_CONFIG` 且保持未ZERO。禁用时无加载消息。加载不读写舵机、不移动、不改变模式或转矩，当前位姿等待实时反馈计算，MOVE仍受多圈及反馈检查约束。手动ZERO可覆盖本次运行的参考；总线重试、进出模式不会重载，ESP32重启后重新使用配置。手动值不写Flash，需回填配置并重新烧录才能持久使用。
+
 | 模式 | 舵机 | 步进 | 说明 |
 |---|---|---|---|
 | STANDBY | JOG/PAIR/ZERO/PING/DIAG 可用 | FEED/STOP 可用 | 上电默认；任意模式可命令返回 |
 | INIT | 进入即四路转矩关；JOG/PAIR/TORQUE/ZERO 可用 | 禁用（FEED 回 ERR,MODE） | 按五步流程调零 |
-| START | MOVE 可用（需已 ZERO）；JOG/PAIR 不可用（回 ERR,MODE） | FEED/STOP 可用 | 实时工作 |
+| START | MOVE 可用（需已 ZERO）；空闲停稳后后台Load保持；JOG/PAIR 不可用 | FEED/STOP 可用 | STOP可关闭后台补紧 |
 | DEBUG | ServoMotion 停用总线；握手后 USB↔Serial1 透传（见 P6） | 禁用 | 直调舵机 |
 
 **在途互斥：** MOVE 执行中，新 MOVE 回 `ERR,MOVE,BUSY`（JOG/PAIR 在 START 本就被 `ERR,MODE` 拒绝），STOP 打断当前 MOVE；**FEED 不受影响**——进给轴与四绳平台是独立执行器（FEED 由 Core0/ISR 服务、不占舵机总线），可与 MOVE 并行执行，两者无联动、无补偿。
@@ -187,17 +193,17 @@ P3 一结束就做，只需秒表，不需要完整机构（单路空载即可�
 | `HELP` | — | 命令列表 |
 | `PING <id>` | 1..4 | 舵机总线探测 |
 | `INIT / START / DEBUG / STANDBY` | — | 模式切换；回执 `OK,<MODE>` 由 Core1 落定模式后经 `MODE_READY` 事件发出（DEBUG 走 `OK,DEBUG`+`EVT,MODE,DEBUG_READY` 握手）；Core0 用 parseMode（含在途模式切换）解析，`INIT`+`ZERO` 连发不再被旧模式拒绝 |
-| `ZERO [x y]` | 夹具姿态，默认 0,0 | STANDBY/INIT 可用；读四路当前计数→参考计数；参考绳长=inverse(夹具姿态)；置 zeroed；回显参考计数与绳长，并提示确认夹具仍处于参考姿态（理绳可能碰动）；不改变模式和转矩 |
+| `ZERO [x y]` | 夹具姿态，默认 0,0 | STANDBY/INIT 可用；读四路当前计数→参考计数；参考绳长=inverse(夹具姿态)；置 zeroed，覆盖本次运行的预设参考但不写Flash；回显参考计数与绳长，并提示确认夹具仍处于参考姿态（理绳可能碰动）；不改变模式和转矩 |
 | `JOG <id> <delta>` | delta 计数，正=收绳 | 目标 = 当前多圈绝对位置 − SERVO_CABLE_LENGTH_SIGN[i]·delta，当前为位置+delta；目标、反馈、起步放绳及张紧统一经device_math换算（符号-幅值由库置 bit15）；INIT 中自动恢复该路转矩；\|delta\|>2048 回 `ERR,JOG,DELTA_TOO_LARGE`；无新鲜反馈 `ERR,JOG,NO_FEEDBACK`；软限位越界 `ERR,JOG,OUT_OF_RANGE`；仅 STANDBY/INIT（START 回 `ERR,JOG,MODE`） |
 | `PAIR <first_id> <delta>` | first_id∈{1,2}→对边(1,3)/(2,4) | 两路同步同 delta（各自以当前多圈绝对位置为基准）；错误码同 JOG（DELTA_TOO_LARGE/NO_FEEDBACK/OUT_OF_RANGE/MODE）；仅 STANDBY/INIT |
 | `TORQUE <id\|all> <0\|1>` | — | INIT 手动调绳用；**[假设]** 转矩关时位置写入被舵机忽略，需实机确认 |
-| `MOVE <x> <y>` | mm | 仅 START+已 ZERO+四路多圈模式；未 ZERO `ERR,MOVE,NOT_ZEROED`、多圈未启用 `ERR,MOVE,NO_MULTITURN`、无新鲜反馈 `ERR,MOVE,NO_FEEDBACK`、几何越界 `ERR,MOVE,OUT_OF_GEOM`、在途 `ERR,MOVE,BUSY`；逆解→多圈绝对最终目标（clampMultiTurn）→起步放绳后一次广播、四路按全行程比例配速→立即回 `OK,MOVE,QUEUED`；终点张紧后发 `EVT,MOVE,DONE`，正式移动超时发 `EVT,MOVE,TIMEOUT_2` 并停止 |
+| `MOVE <x> <y>` | mm | 仅 START+已 ZERO+四路多圈模式；活动范围越界 `ERR,MOVE,OUT_OF_RANGE,运动范围超限`、未 ZERO `ERR,MOVE,NOT_ZEROED`、多圈未启用 `ERR,MOVE,NO_MULTITURN`、无新鲜反馈 `ERR,MOVE,NO_FEEDBACK`、模型几何不可达 `ERR,MOVE,OUT_OF_GEOM`、在途 `ERR,MOVE,BUSY`；逆解→多圈绝对最终目标（clampMultiTurn）→起步放绳后一次广播、四路按全行程比例配速→立即回 `OK,MOVE,QUEUED`；终点张紧后发 `EVT,MOVE,DONE`，正式移动超时发 `EVT,MOVE,TIMEOUT_2` 并停止 |
 | `FEED <steps>` | 带符号；0=连续 | 500 steps/s；完成/中止事件 |
-| `STOP` | — | 停步进；同时以当前计数作目标刹停舵机在途运动 |
+| `STOP` | — | 停步进；关闭后台Load保持，同时以当前计数作目标刹停舵机在途运动 |
 | `DIAG` | — | 唯一完整反馈命令；以 `END` 结束 |
 
 **DIAG（分行输出）：**
-每个 USB 任务周期只发送一行，顺序为 `DIAG`、`STAT`、`S1..S4`、`BUS`、`STEP`、`REF`、`DROPPED`、`END`。`STAT` 行包含模式、ZERO 标志、平台坐标、独立进给位置和状态；未 ZERO、反馈过期或四绳不相容时坐标为 `?`。主机必须读到 `END` 才视为完整结果。
+每个 USB 任务周期只发送一行，顺序为 `DIAG`、`STAT`、`S1..S4`、`BUS`、`STEP`、`REF`、`HOLD`、`DROPPED`、`END`。`STAT` 行包含模式、ZERO 标志、平台坐标、独立进给位置和状态；未 ZERO、反馈过期或四绳不相容时坐标为 `?`。`HOLD`显示OFF/WAITING/MONITORING/ADJUSTING及min=30、target=50。主机必须读到 `END` 才视为完整结果。
 
 **堵转保护（PAIR/JOG）：** 每拍读运动路 load，≥ `SERVO_STALL_LOAD_PCT` 连续 `SERVO_STALL_TICKS` 拍 → 中止该命令并回 `EVT,STALL,<id>`（保持转矩，由用户 STOP/调整）；阈值以 P3.5 空载基线为参照，联调微调。
 
@@ -205,14 +211,19 @@ P3 一结束就做，只需秒表，不需要完整机构（单路空载即可�
 `EVT,MOVE,DONE` / `EVT,MOVE,TIMEOUT_<n>` / `EVT,MOVE,CHECK_FAIL` / `EVT,FEED,DONE,pos=<n>` / `EVT,FEED,ABORTED,pos=<n>` / `EVT,STALL,<id>` / `EVT,MODE,DEBUG_READY` / `EVT,MODE,STANDBY_READY`（多圈模式下无 FRAME_LOST；进出 DEBUG/断线恢复不丢参考）。
 
 **MOVE 到位判定与同步（关键设计）：**
-- 目标计数按**多圈绝对**计算：`lround(ref[i] + dir[i]*k*(Lt[i]−Lref[i]))` 再 `clampMultiTurn`（±30719 双保险）；几何检查 `hypot(x,y) ≤ rho_max`，越界 `ERR,MOVE,OUT_OF_GEOM`。
+- MOVE目标先检查正方形活动范围：`MOVE_WORKSPACE_SIDE_MM=72`，原点为中心，对角线与X/Y轴重合，`abs(x)+abs(y) ≤ 72/√2 mm`（约50.911688 mm），包含边界。解析端越界或非有限坐标立即返回 `ERR,MOVE,OUT_OF_RANGE,运动范围超限` 且不入队；Core1在停止后台补紧和起步放绳前重复检查，失败回同一错误。ZERO/JOG/PAIR/DEBUG不使用该目标边界；实际插补和张紧偏移仍非严格笛卡尔路径限位。
+- 目标计数按**多圈绝对**计算：`lround(ref[i] + dir[i]*k*(Lt[i]−Lref[i]))` 再 `clampMultiTurn`（±30719 双保险）；活动范围之后仍检查模型几何 `hypot(x,y) ≤ rho_max`，几何不可达回 `ERR,MOVE,OUT_OF_GEOM`。
 - **连续正式移动（速度寄存器；GOAL_TIME 已弃用）：** 多圈模式直接接受 ±30719 最终目标，无需跨圈拆段。起步放绳完成后用一次 `syncWritePos` 四路同包广播，按全行程最大位移计算 `T = max(MOVE_MIN_TIME_MS, max|Δcount| / CALIB_MAX_COUNTS_PER_S × MOVE_MIN_TIME_FACTOR)`，各路按自身位移/T 换算速度寄存器并夹在 `[MOVE_SPEED_REG_MIN, MOVE_SPEED_REG_MAX]`。
-- 中间不再下发 waypoint，也不要求中间停稳或检查 Load；只有最终目标位置误差 ≤ `MOVE_APPROACH_TOL_COUNTS`（5）、速度幅值≤50、移动标志为零并连续100 ms位置漂移≤2 counts后，才进行静态 Load 和张紧。放绳/张紧保留±2 counts到位窗口，使用相同的低速及稳定窗口判定。
+- 中间不再下发 waypoint，也不要求中间停稳或检查 Load；只有最终目标位置误差 ≤ `MOVE_APPROACH_TOL_COUNTS`（5）、速度幅值≤50、移动标志为零并连续100 ms位置漂移≤2 counts后，才进行静态 Load 和张紧。放绳使用±5 counts窗口及相同停稳条件。
+- **张紧以Load为准：** 四路低速并连续100 ms位置稳定后检查Load，不因未到位置目标或moving=1阻挡采样。Load≥50的路保留产生拉力的原目标；Load不足且误差≤10 counts时追加20 counts目标。结束前必须四路当前Load全部达标，已达标的路会随其他路收紧重新评估。累计目标350 counts或多圈边界、已进入位置窗口仍Load不足时CHECK_FAIL，并输出TENSION_LIMIT故障快照；保持原有1000 ms步骤预算。
 - **超时步骤诊断：** TIMEOUT_1=起步放绳，TIMEOUT_2=整段正式移动，TIMEOUT_3=张紧初始停稳等待，TIMEOUT_4=当前张紧小步；MOVE_FAULT附step_no/wait_ms/limit_ms/seg，其中正式移动固定为`seg=1/1`。
+- **TIMEOUT_2等待余量：** 当前 `MOVE_TIMEOUT_MARGIN_MS=500`，正式移动超时为 `2×[floor(T_ms×1.5)+640] ms`；起步放绳、张紧和后台补紧各使用1000 ms步骤预算。
 - **到位判定分工：** 正式移动只查最终**舵机多圈计数差** ≤ MOVE_APPROACH_TOL_COUNTS（5 counts ≈ 0.069 mm绳长）；张紧结束后追加**正解校验**，x、y各自与请求相差 ≤ FWD_KIN_TOL_MM（2 mm），超差回 `EVT,MOVE,CHECK_FAIL`（绳伸长/打滑残余，供上位机重发）。
 
 **ZERO 与 INIT 五步流程对照（proj_guide §5）：**
 装夹具 → `INIT`（自动关四路转矩）→ 手动理绳 → `PAIR` 对边收紧（重复小步）→ `JOG` 单路微调（如 `JOG 1 -1` 放松 1 号一计数）→ **确认夹具仍处于参考姿态（理绳可能碰动，重新装夹/目视核对）** → `ZERO [x y]` 记录参考。
+
+**START后台最低Load保持：** `LOAD_HOLD_ENABLE=1`；进入START或MOVE成功后启用，要求ZERO、多圈可用与四路有效反馈。MOVE/JOG活动期间不推进后台控制，新MOVE可抢占后台补紧。复用张紧停稳门槛，某一路静态Load连续 `LOAD_HOLD_LOW_TICKS=3` 次低于 `LOAD_HOLD_MIN=30` 后，按20 counts小步恢复至四路 `MOVE_LOAD_TENSION=50`。保留已加载目标，每步1000 ms超时，静态Load≥120连续3次过载；每次启用后的单路累计目标上限350 counts，多轮恢复不重置预算。STOP、退出START、MOVE失败及后台故障均保持关闭；下一次START/成功MOVE可重新启用。输出EVT,HOLD,STARTED/DONE/TIMEOUT/LIMIT/OVERLOAD，故障另附HOLD_FAULT/HOLD_WAIT和四路快照。30是低载补紧触发值，动作期间不保证瞬时Load下限；补紧后的实际位置继续由反馈更新，不重新验收MOVE落点。
 
 ### P6 双核集成 main.cpp
 
@@ -244,7 +255,7 @@ P3 一结束就做，只需秒表，不需要完整机构（单路空载即可�
 
 - [ ] 上电 STANDBY，无需预先建立参考即可 PING/JOG/PAIR/ZERO/FEED/DIAG（guide §1）— 代码✓；PING/DIAG/FEED 实机✓；JOG/PAIR/ZERO 修复版待复测
 - [ ] MOVE 必须已 ZERO，未 ZERO 回 `ERR,MOVE,NOT_ZEROED`（guide §1）— 代码✓ 待实机
-- [ ] 目标计数公式与几何范围 60.95445 mm 检查；多圈绝对最终目标（clampMultiTurn ±30719）+ 全行程速度寄存器同步（guide §4）— 代码✓ 待实机（MOVE 20 10 复测）
+- [ ] 目标计数公式、边长72mm正方形活动范围及模型几何范围60.95445mm检查；多圈绝对最终目标（clampMultiTurn ±30719）+ 全行程速度寄存器同步（guide §4）— 代码✓ 待实机（MOVE 20 10可提交，MOVE 35 35应拒绝）
 - [ ] 未 ZERO/反馈过期/绳长不相容 → DIAG 的 STAT 不输出有效坐标，JOG/PAIR/FEED 仍可用（guide §4）— 代码✓（JOG/PAIR 无新鲜反馈时回 ERR,*,NO_FEEDBACK）；STAT ? 实机✓
 - [ ] INIT/START/DEBUG/STANDBY 四态命令切换；DEBUG 进出握手（DEBUG_READY / +++ 退出）且步进不动（guide §7）— 代码✓ 待实机（P7 第 8 步）
 - [ ] INIT 五步流程可完整执行，ZERO 后参考计数正确（guide §5）— 代码✓ 待实机（检查点 C）
@@ -252,12 +263,13 @@ P3 一结束就做，只需秒表，不需要完整机构（单路空载即可�
 - [ ] DIAG 集中输出 STAT、舵机、总线、步进和参考信息，并以 END 结束；动作事件即时（guide §1）— 代码✓，待实机验证分行接收
 - [ ] Core0/Core1/ISR 职责隔离无越权调用（guide §3）— 代码✓（USB 仅 Core0、Serial1 仅 Core1、ISR 仅 GPIO+队列）
 - [ ] 全部参数集中在 project_config.h，无魔法数字（guide §1）— 代码✓（含新增 JOG_TIMEOUT_FACTOR/MARGIN）
-- [ ] native 单测全过（Python 金样容差 1e-4 mm）— 实机无关✓ 73/73（运动学 10 + 协议解析 13 + device_math/整段配速 17 + MOVE辅助 33）
+- [ ] native 单测全过（Python 金样容差 1e-4 mm）— 实机无关✓ 99/99（运动学 10 + 协议解析/活动范围 16 + device_math/整段配速 17 + MOVE辅助 39 + ZERO预设 6 + 后台Load保持 11）
 - [ ] JOG/PAIR \|delta\|>2048 回 DELTA_TOO_LARGE；START 下 JOG/PAIR 回 ERR,MODE；MOVE 在途新 MOVE 回 ERR,BUSY、FEED 不受限，STOP 可打断 — 代码✓（native 覆盖 DELTA/权限）待实机
 - [ ] MOVE 连续正式移动：仅终点 DONE、整段超时 TIMEOUT_2 停止、终点正解校验 ≤2 mm — 代码✓ 待实机（MOVE 20 10 复测）
 - [ ] PAIR/JOG 堵转（load 连续超阈值）回 EVT,STALL 并中止 — 代码✓ 待实机（需安全触发）
 - [ ] 丢包路冻结不写垃圾；反馈过期时 DIAG 的 STAT 输出 ? — 代码✓；总线错误计数可在 DIAG 观察，待实机
-- [ ] 多圈模式语义：DIAG `BUS multi=15`；未全启用 ZERO/MOVE 回 `NO_MULTITURN`、JOG 降级单圈；进出 DEBUG/断线恢复不丢参考无需重 ZERO；断电重启必须重 ZERO（圈数不保存）— 代码✓ 待实机（checkpoint_d 第 0/2/4/5 节）
+- [ ] 多圈模式语义：DIAG `BUS multi=15`；未全启用手动ZERO/MOVE 回 `NO_MULTITURN`、JOG 降级单圈；进出 DEBUG/断线恢复不丢参考无需重 ZERO；舵机掉电后核对预设计数坐标，不匹配时重 ZERO（圈数不保存）— 代码✓ 待实机（checkpoint_d 第 0/2/4/5 节）
+- [ ] 上电预设：DIAG 的ZERO标志为1、REF与配置一致；手动ZERO覆盖后模式切换/总线重试不重载，ESP32重启后恢复配置预设；禁用/无效配置保持未ZERO — 代码及纯计算native测试覆盖，待实机
 
 ## 6. 风险与未决项
 
@@ -275,7 +287,7 @@ P3 一结束就做，只需秒表，不需要完整机构（单路空载即可�
 | 10 | float 与 Python double 精度差 | 数值 | 单测容差 1e-4 mm 覆盖 |
 | 11 | 反馈新鲜度/到位窗口阈值 | DIAG 的 STAT 有效性 | 配置头参数，联调第 9 步标定 |
 | 12 | FTServo 未安装（.pio/libdeps 无 esp32s3 目录） | 编译 | P0 lib_deps 声明后首次 build 拉取 |
-| 13 | 工作空间绳长跨度 ≈1.71 圈，超出单圈 | 多圈绝对位置 | 舵机多圈绝对位置模式（地址 9/11=0，init 自动启用+读回校验）+ JOG/PAIR 软限位 ±4096；掉电圈数不保存→上电重 ZERO |
+| 13 | 工作空间绳长跨度 ≈1.71 圈，超出单圈 | 多圈绝对位置 | 舵机多圈绝对位置模式（地址 9/11=0，init 自动启用+读回校验）+ JOG/PAIR 软限位 ±4096；掉电圈数不保存，预设不匹配时重 ZERO |
 | 14 | GOAL_TIME 定时运行不支持（内存表标注"预留"） | MOVE 同步 | 已弃用；改用速度寄存器同步（syncWritePos 四路同包广播 + 全行程比例配速） |
 | 15 | SERVO_MOVE_ACC=0 语义未确认（可能=EEPROM 默认加速度），定时模式启动猛拉 | 启动冲击拉绳 | P3.5 第 5 步验证 acc 对启动特性影响，必要时回填非零 |
 | 16 | 堵转负载阈值依赖舵机负载基线 | EVT,STALL 误报/漏报 | P3.5 第 6 步记录空载基线；联调按实际收紧过程微调 SERVO_STALL_LOAD_PCT/TICKS |

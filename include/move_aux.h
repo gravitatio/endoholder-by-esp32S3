@@ -1,5 +1,5 @@
 #pragma once
-// MOVE 辅助位置目标：起步四路放绳，到位后逐路小步收紧。
+// MOVE 辅助位置目标：起步四路放绳，终点按静态Load逐路小步收紧。
 // 只处理反馈与目标，无串口/时钟依赖；阶段推进和超时由 main.cpp 负责。
 #include <stdint.h>
 #include "app_types.h"
@@ -18,13 +18,18 @@ inline const char* waitReasonName(MoveWaitReason reason) {
     case MoveWaitReason::MOVING:       return "MOVING";
     case MoveWaitReason::SETTLING:     return "SETTLING";
     case MoveWaitReason::LOAD_CONFIRM: return "LOAD_CONFIRM";
+    case MoveWaitReason::TENSION_LIMIT: return "TENSION_LIMIT";
     default:                          return "NONE";
     }
 }
 
+inline int32_t positionTolerance(MovePhase phase) {
+    if (phase == MovePhase::APPROACHING) return MOVE_APPROACH_TOL_COUNTS;
+    return phase == MovePhase::PRE_RELAXING ? MOVE_RELAX_TOL_COUNTS : MOVE_TENSION_TOL_COUNTS;
+}
+
 inline bool atGoal(const int16_t pos[4], const int32_t goal[4], MovePhase phase) {
-    const int32_t tolerance = phase == MovePhase::APPROACHING
-        ? MOVE_APPROACH_TOL_COUNTS : MOVE_DONE_TOL_COUNTS;
+    const int32_t tolerance = positionTolerance(phase);
     for (int axis = 0; axis < 4; ++axis) {
         const int32_t error = (int32_t)pos[axis] - goal[axis];
         if (error < -tolerance || error > tolerance) return false;
@@ -32,10 +37,11 @@ inline bool atGoal(const int16_t pos[4], const int32_t goal[4], MovePhase phase)
     return true;
 }
 
-inline bool motionDetected(const int16_t speed[4], const uint8_t moving[4]) {
+inline bool motionDetected(const int16_t speed[4], const uint8_t moving[4],
+                            MovePhase phase = MovePhase::PRE_RELAXING) {
     for (int axis = 0; axis < 4; ++axis)
         if (speed[axis] < -MOVE_STILL_SPEED_REG || speed[axis] > MOVE_STILL_SPEED_REG ||
-            moving[axis] != 0) return true;
+            (phase != MovePhase::TENSIONING && moving[axis] != 0)) return true;
     return false;
 }
 
@@ -48,9 +54,9 @@ public:
     uint32_t confirmedMs() const { return waiting_ ? lastSampleMs_ - sinceMs_ : 0; }
 
     bool update(const int16_t pos[4], const int16_t speed[4], const uint8_t moving[4],
-                uint8_t freshMask, uint32_t nowMs) {
+                uint8_t freshMask, uint32_t nowMs, MovePhase phase = MovePhase::PRE_RELAXING) {
         if (freshMask != 0x0F) { reset(); return false; }
-        if (motionDetected(speed, moving)) { reset(); return false; }
+        if (motionDetected(speed, moving, phase)) { reset(); return false; }
         bool restart = !waiting_ || (uint32_t)(nowMs - lastSampleMs_) > 2 * MOTION_TASK_PERIOD_MS;
         for (int i = 0; i < 4 && !restart; ++i) {
             const int32_t drift = (int32_t)pos[i] - anchor_[i];
@@ -112,32 +118,36 @@ public:
 
     bool atGoal(const int16_t pos[4]) const {
         for (int i = 0; i < 4; ++i)
-            if (!axisAtGoal(i, pos[i])) return false;
+            if (!axisAtGoal(i, pos[i], MOVE_RELAX_TOL_COUNTS)) return false;
         return true;
     }
 
-    void beginTension(const int16_t pos[4]) {
-        doneMask_ = 0;
+    void beginTension(const int16_t pos[4], const int32_t* activeGoal = nullptr) {
+        limitMask_ = 0;
         for (int i = 0; i < 4; ++i) {
-            base_[i] = goal[i] = pos[i];
+            base_[i] = pos[i];
+            goal[i] = activeGoal ? (int16_t)activeGoal[i] : pos[i];
             steps_[i] = 0;
         }
     }
 
+    uint8_t limitMask() const { return limitMask_; }
+
     bool advanceTension(const int16_t pos[4], const int16_t load[4],
                         const int8_t lengthSign[4], uint8_t settledMask) {
+        limitMask_ = 0;
+        bool allLoaded = true;
         for (int i = 0; i < 4; ++i) {
-            if (doneMask_ & (1u << i)) continue;
-            // 动作中不根据Load结束收绳；必须先到位，并由调用方确认停稳。
-            if (!(settledMask & (1u << i)) || !axisAtGoal(i, pos[i])) continue;
-            if (load[i] >= MOVE_LOAD_TENSION) {
-                // 停稳后的静态Load已达阈值，保持反馈位置。
-                goal[i] = pos[i];
-                doneMask_ |= (uint8_t)(1u << i);
+            if (!(settledMask & (1u << i))) {
+                allLoaded = false;
                 continue;
             }
+            // 保留产生拉力的原目标；改写为反馈位置会消除位置误差并卸掉输出。
+            if (load[i] >= MOVE_LOAD_TENSION) continue;
+            allLoaded = false;
+            if (!axisAtGoal(i, pos[i], MOVE_TENSION_TOL_COUNTS)) continue;
             if (steps_[i] >= MOVE_TENSION_MAX_COUNTS) {
-                doneMask_ |= (uint8_t)(1u << i);
+                limitMask_ |= (uint8_t)(1u << i);
                 continue;
             }
             int32_t steps = steps_[i] + MOVE_TENSION_COUNTS;
@@ -145,24 +155,24 @@ public:
             const int32_t target = dmath::clampMultiTurn(
                 dmath::positionAfterCableDelta(base_[i], -steps, lengthSign[i]));
             if (target == goal[i]) { // 多圈边界，已无可用收绳行程
-                doneMask_ |= (uint8_t)(1u << i);
+                limitMask_ |= (uint8_t)(1u << i);
                 continue;
             }
             steps_[i] = steps;
             goal[i] = (int16_t)target;
         }
-        return doneMask_ == 0x0F;
+        return allLoaded;
     }
 
 private:
-    bool axisAtGoal(int i, int16_t pos) const {
+    bool axisAtGoal(int i, int16_t pos, int32_t tolerance) const {
         const int32_t delta = (int32_t)pos - goal[i];
-        return delta >= -MOVE_DONE_TOL_COUNTS && delta <= MOVE_DONE_TOL_COUNTS;
+        return delta >= -tolerance && delta <= tolerance;
     }
 
     int32_t base_[4] = {0, 0, 0, 0};
     int32_t steps_[4] = {0, 0, 0, 0};
-    uint8_t doneMask_ = 0;
+    uint8_t limitMask_ = 0;
 };
 
 } // namespace moveaux

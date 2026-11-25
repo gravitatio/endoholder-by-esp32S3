@@ -4,7 +4,10 @@
 
 #include <unity.h>
 #include <cmath>
+#include <cstdio>
+#include <limits>
 #include "protocol_core.h"
+#include "workspace.h"
 
 using pcore::ParseOutcome;
 using pcore::ParseResult;
@@ -191,6 +194,67 @@ static void test_torque_all_and_bounds(void) {
 
 // ---- MOVE ----
 
+static void test_move_workspace_is_diamond_with_configured_side_length(void) {
+    // 独立从当前配置边长算轴向顶点，避免误写成轴对齐方框。
+    const float radius = MOVE_WORKSPACE_SIDE_MM / std::sqrt(2.0f);
+    const float signs[2] = {-1.0f, 1.0f};
+    TEST_ASSERT_TRUE(workspace::contains(0.0f, 0.0f));
+    for (float sx : signs) {
+        TEST_ASSERT_TRUE(workspace::contains(sx * radius, 0.0f));
+        TEST_ASSERT_TRUE(workspace::contains(0.0f, sx * radius));
+        for (float sy : signs) {
+            TEST_ASSERT_TRUE(workspace::contains(sx * radius / 2.0f, sy * radius / 2.0f));
+            TEST_ASSERT_TRUE(workspace::contains(sx * 25.0f, sy * 25.0f));
+            TEST_ASSERT_TRUE(workspace::contains(sx * 40.0f, sy * 10.0f));
+            TEST_ASSERT_FALSE(workspace::contains(sx * 35.0f, sy * 35.0f));
+            TEST_ASSERT_FALSE(workspace::contains(sx * 36.0f, sy * 36.0f));
+        }
+    }
+}
+
+static void test_move_workspace_boundary_is_inclusive_and_rejects_outside(void) {
+    const float radius = MOVE_WORKSPACE_SIDE_MM / std::sqrt(2.0f);
+    const float outer = std::nextafter(radius, std::numeric_limits<float>::infinity());
+    const float halfOuter = std::nextafter(radius / 2.0f, std::numeric_limits<float>::infinity());
+    const float signs[2] = {-1.0f, 1.0f};
+    for (float sx : signs) {
+        TEST_ASSERT_FALSE(workspace::contains(sx * outer, 0.0f));
+        TEST_ASSERT_FALSE(workspace::contains(0.0f, sx * outer));
+        for (float sy : signs) {
+            TEST_ASSERT_FALSE(workspace::contains(sx * radius / 2.0f, sy * halfOuter));
+            char line[64];
+            std::snprintf(line, sizeof(line), "MOVE %.9g %.9g", sx * radius / 2.0f, sy * radius / 2.0f);
+            TEST_ASSERT_EQUAL_INT((int)ParseOutcome::QUEUE, (int)parseLine(line, Mode::START).outcome);
+            std::snprintf(line, sizeof(line), "MOVE %.9g %.9g", sx * radius / 2.0f, sy * halfOuter);
+            const ParseResult rejected = parseLine(line, Mode::START);
+            TEST_ASSERT_EQUAL_INT((int)ParseOutcome::ERROR, (int)rejected.outcome);
+            TEST_ASSERT_EQUAL_STRING("ERR,MOVE,OUT_OF_RANGE,运动范围超限", rejected.text);
+        }
+    }
+}
+
+static void test_move_workspace_rejection_never_queues_a_move(void) {
+    const char* commands[] = {"MOVE 35 35", "MOVE -35 35", "MOVE 35 -35", "MOVE -35 -35",
+                              "MOVE 80 0", "MOVE nan 0",
+                              "MOVE 0 inf", "MOVE -inf 0", "MOVE 1e100 0"};
+    for (const char* command : commands) {
+        const ParseResult r = parseLine(command, Mode::START);
+        TEST_ASSERT_EQUAL_INT((int)ParseOutcome::ERROR, (int)r.outcome);
+        TEST_ASSERT_EQUAL_INT((int)Cmd::NONE, (int)r.cmd.type);
+        TEST_ASSERT_EQUAL_STRING("ERR,MOVE,OUT_OF_RANGE,运动范围超限", r.text);
+    }
+    char outsideAxis[64];
+    std::snprintf(outsideAxis, sizeof(outsideAxis), "MOVE %.9g 0",
+                  (double)(MOVE_WORKSPACE_HALF_DIAGONAL_MM + 1.0f));
+    const ParseResult outside = parseLine(outsideAxis, Mode::START);
+    TEST_ASSERT_EQUAL_INT((int)ParseOutcome::ERROR, (int)outside.outcome);
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,OUT_OF_RANGE,运动范围超限", outside.text);
+    TEST_ASSERT_FALSE(workspace::contains(std::numeric_limits<float>::quiet_NaN(), 0.0f));
+    TEST_ASSERT_FALSE(workspace::contains(0.0f, std::numeric_limits<float>::infinity()));
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 35 35", Mode::STANDBY).text);
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,PARSE", parseLine("MOVE 35 bad", Mode::START).text);
+}
+
 static void test_move_parse(void) {
     ParseResult r = parseLine("MOVE 20 10", Mode::START);
     TEST_ASSERT_EQUAL_INT((int)ParseOutcome::QUEUE, (int)r.outcome);
@@ -282,6 +346,9 @@ int main(int argc, char** argv) {
     RUN_TEST(test_pair_bounds);
     RUN_TEST(test_torque_all_and_bounds);
     RUN_TEST(test_move_parse);
+    RUN_TEST(test_move_workspace_is_diamond_with_configured_side_length);
+    RUN_TEST(test_move_workspace_boundary_is_inclusive_and_rejects_outside);
+    RUN_TEST(test_move_workspace_rejection_never_queues_a_move);
     RUN_TEST(test_stop_diag);
     RUN_TEST(test_mode_permissions);
     RUN_TEST(test_unknown_and_empty);

@@ -1,5 +1,6 @@
 // protocol_core.cpp — 行协议解析核心实现（纯 C++：无 Arduino/freertos 依赖）
 #include "protocol_core.h"
+#include "workspace.h"
 #include <cstdlib>
 #include <cstring>
 #include "project_config.h" // JOG_MAX_DELTA_COUNTS（JOG/PAIR |delta| 上限）
@@ -217,6 +218,10 @@ ParseResult parseLine(const char* line, Mode current) {
         if (!end || *end != 0) { r.text = "ERR,MOVE,PARSE"; return r; }
         r.cmd.y = std::strtof(tok[2], &end);
         if (!end || *end != 0) { r.text = "ERR,MOVE,PARSE"; return r; }
+        if (!workspace::contains(r.cmd.x, r.cmd.y)) {
+            r.text = workspace::MOVE_RANGE_ERROR;
+            return r; // 越界不入队，不触发起步放绳或打断后台补紧。
+        }
         r.outcome = ParseOutcome::QUEUE;
         r.cmd.type = Cmd::MOVE;
         return r;

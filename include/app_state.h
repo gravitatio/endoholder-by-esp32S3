@@ -19,7 +19,7 @@ struct EventMsg {
     Event type;
     int32_t a;
     int32_t pos;
-    MoveFaultSnapshot moveFault; // 仅 MOVE_TIMEOUT/MOVE_OVERLOAD 使用；队列保存故障当拍数据
+    MoveFaultSnapshot moveFault; // MOVE/HOLD超时、过载和收绳行程不足时保存故障当拍数据
 };
 
 // 跨核共享状态：Core0 读（DIAG），Core1 每拍刷新；mux 保护
@@ -42,6 +42,7 @@ struct SharedState {
     bool fbValid;           // 四路反馈新鲜且绳长相容
     bool feedbackStale;
     uint8_t multiTurnMask;
+    LoadHoldState holdState = LoadHoldState::OFF; // Core1采集DIAG时保存补紧状态
     float x, y, z;          // 正解位姿（z 为球面高度）
 
     // 进给轴（Core0/Stepper 直接维护）

@@ -9,6 +9,7 @@
 enum class Mode : uint8_t { STANDBY = 0, INIT, START, DEBUG };
 
 enum class MovePhase : uint8_t { PRE_RELAXING, APPROACHING, TENSIONING };
+enum class LoadHoldState : uint8_t { OFF, WAITING, MONITORING, ADJUSTING };
 
 // 数值对应串口 TIMEOUT_1..4；阶段内序号另存于故障快照。
 enum class MoveWaitStep : uint8_t {
@@ -16,7 +17,7 @@ enum class MoveWaitStep : uint8_t {
 };
 
 // 最近一次运动任务检查中阻止推进的条件，不把停止后的反馈当作故障原因。
-enum class MoveWaitReason : uint8_t { NONE = 0, FEEDBACK, POSITION, MOVING, SETTLING, LOAD_CONFIRM };
+enum class MoveWaitReason : uint8_t { NONE = 0, FEEDBACK, POSITION, MOVING, SETTLING, LOAD_CONFIRM, TENSION_LIMIT };
 
 // 随故障事件传递的当拍快照；停止后 Load/位置会变，不能用后续 DIAG 代替。
 struct MoveFaultSnapshot {
@@ -69,4 +70,10 @@ enum class Event : uint8_t {
     JOG_RANGE,         // a=0 JOG / 1 PAIR：目标超出软限位或多圈范围
     MODE_READY,        // a=Mode：模式已由 Core1 落定（INIT/START/STANDBY 的回执）
     MOVE_OVERLOAD,     // a=过载舵机 id，pos=当拍 Load；与真正超时区分
+    HOLD_STARTED,
+    HOLD_DONE,
+    HOLD_TIMEOUT,
+    HOLD_LIMIT,        // a=累计行程/多圈边界受限的通道掩码
+    HOLD_OVERLOAD,     // a=舵机ID，pos=当拍Load
+    MOVE_RANGE,        // Core1执行前重复校验活动空间失败
 };
