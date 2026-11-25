@@ -1,0 +1,421 @@
+// MOVE 起步放绳与终点张紧：不依赖串口，用位置/Load 反馈验证动作顺序。
+#include <unity.h>
+#include "move_aux.h"
+
+void setUp(void) {}
+void tearDown(void) {}
+
+static const int8_t kLengthSign[4] = {+1, -1, +1, -1};
+
+void test_configured_release_decreases_raw_counts_on_all_axes(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {1000, -1000, 20, -20};
+    const int16_t expected[4] = {970, -1030, -10, -50};
+    TEST_ASSERT_TRUE(aux.beginRelax(pos, SERVO_CABLE_LENGTH_SIGN));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
+}
+
+void test_configured_tension_increases_raw_counts_on_all_axes(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {1000, -1000, -20, 20};
+    const int16_t load[4] = {0, 0, 0, 0};
+    const int16_t expected[4] = {1020, -980, 0, 40};
+    aux.beginTension(pos);
+    TEST_ASSERT_FALSE(aux.advanceTension(pos, load, SERVO_CABLE_LENGTH_SIGN, 0x0F));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
+}
+
+void test_single_static_high_load_sample_does_not_abort(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t recorded[4] = {244, 228, 204, 252};
+    const int16_t recovered[4] = {0, 0, 0, 0};
+    TEST_ASSERT_EQUAL_INT(-1, guard.update(recorded, 0x0F));
+    for (int tick = 0; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(recovered, 0x0F));
+}
+
+void test_sustained_load_trips_on_third_sample_at_threshold(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t load[4] = {0, 0, MOVE_LOAD_OVERLOAD, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(load, 0x0F));
+    TEST_ASSERT_EQUAL_INT(2, guard.update(load, 0x0F));
+}
+
+void test_alternating_overloaded_axes_do_not_share_a_counter(void) {
+    moveaux::OverloadGuard guard;
+    for (int tick = 0; tick < 12; ++tick) {
+        int16_t load[4] = {0, 0, 0, 0};
+        load[tick % 4] = MOVE_LOAD_OVERLOAD;
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(load, 0x0F));
+    }
+}
+
+void test_load_below_threshold_breaks_consecutive_samples(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t high[4] = {MOVE_LOAD_OVERLOAD, 0, 0, 0};
+    const int16_t low[4] = {MOVE_LOAD_OVERLOAD - 1, 0, 0, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+    TEST_ASSERT_EQUAL_INT(-1, guard.update(low, 0x0F));
+    TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+}
+
+void test_missing_feedback_cannot_reuse_stale_load(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t high[4] = {MOVE_LOAD_OVERLOAD, 0, 0, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+    for (int tick = 0; tick < 4; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0E));
+    TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+}
+
+void test_other_missing_axis_does_not_mask_fresh_axis_overload(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t high[4] = {0, MOVE_LOAD_OVERLOAD, 0, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0E));
+    TEST_ASSERT_EQUAL_INT(1, guard.update(high, 0x0E));
+}
+
+void test_new_target_resets_overload_history(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t high[4] = {MOVE_LOAD_OVERLOAD, 0, 0, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+    guard.reset();
+    TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+}
+
+void test_release_all_axes_in_cable_length_direction(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {1000, -1000, 4090, -4090};
+    TEST_ASSERT_TRUE(aux.beginRelax(pos, kLengthSign));
+    const int16_t expected[4] = {1030, -1030, 4120, -4120};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
+}
+
+void test_release_rejects_incomplete_travel_before_any_axis_moves(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {0, 0, SERVO_MULTI_MAX_COUNTS - 10, 0};
+    TEST_ASSERT_FALSE(aux.beginRelax(pos, kLengthSign));
+    const int16_t unchanged[4] = {0, 0, 0, 0};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(unchanged, aux.goal, 4);
+    const int16_t reverseLimit[4] = {0, -SERVO_MULTI_MAX_COUNTS + 10, 0, 0};
+    TEST_ASSERT_FALSE(aux.beginRelax(reverseLimit, kLengthSign));
+}
+
+void test_release_waits_for_every_axis_and_keeps_original_goal(void) {
+    moveaux::Adjustment aux;
+    const int16_t start[4] = {0, 0, 0, 0};
+    TEST_ASSERT_TRUE(aux.beginRelax(start, kLengthSign));
+    TEST_ASSERT_FALSE(aux.atGoal(start));
+    const int16_t partial[4] = {30, -30, 30, -27};
+    for (int tick = 0; tick < 5; ++tick) TEST_ASSERT_FALSE(aux.atGoal(partial));
+    const int16_t expected[4] = {30, -30, 30, -30};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
+    const int16_t reached[4] = {28, -32, 32, -28};
+    TEST_ASSERT_TRUE(aux.atGoal(reached));
+}
+
+void test_tension_starts_from_actual_position_and_retracts(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {1000, -1000, 4090, -4090};
+    const int16_t load[4] = {0, 0, 0, 0};
+    aux.beginTension(pos);
+    TEST_ASSERT_FALSE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+    const int16_t expected[4] = {980, -980, 4070, -4070};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
+}
+
+void test_tension_waits_for_previous_step_before_adding_another(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {1000, -1000, 1000, -1000};
+    const int16_t load[4] = {0, 0, 0, 0};
+    aux.beginTension(pos);
+    TEST_ASSERT_FALSE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+    const int16_t oneStep[4] = {980, -980, 980, -980};
+    for (int tick = 0; tick < 8; ++tick) {
+        TEST_ASSERT_FALSE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+        TEST_ASSERT_EQUAL_INT16_ARRAY(oneStep, aux.goal, 4);
+    }
+    const int16_t partial[4] = {980, -980, 1000, -1000};
+    TEST_ASSERT_FALSE(aux.advanceTension(partial, load, kLengthSign, 0x0F));
+    const int16_t next[4] = {960, -960, 980, -980};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(next, aux.goal, 4);
+}
+
+void test_tension_threshold_is_checked_only_after_step_arrives(void) {
+    moveaux::Adjustment aux;
+    const int16_t start[4] = {1000, -1000, 1000, -1000};
+    const int16_t zeroLoad[4] = {0, 0, 0, 0};
+    aux.beginTension(start);
+    aux.advanceTension(start, zeroLoad, kLengthSign, 0x0F);
+    const int16_t partial[4] = {993, -993, 993, -993};
+    const int16_t loaded[4] = {70, 70, 70, 70};
+    TEST_ASSERT_FALSE(aux.advanceTension(partial, loaded, kLengthSign, 0x0F));
+    const int16_t reached[4] = {980, -980, 980, -980};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(reached, aux.goal, 4);
+    TEST_ASSERT_TRUE(aux.advanceTension(reached, loaded, kLengthSign, 0x0F));
+    // 达阈值的路不因下一拍 Load 降低而重新收绳。
+    TEST_ASSERT_TRUE(aux.advanceTension(reached, zeroLoad, kLengthSign, 0x0F));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(reached, aux.goal, 4);
+}
+
+void test_tension_limit_requires_actual_arrival_of_final_step(void) {
+    moveaux::Adjustment aux;
+    int16_t pos[4] = {1000, -1000, 1000, -1000};
+    const int16_t zeroLoad[4] = {0, 0, 0, 0};
+    aux.beginTension(pos);
+    for (int step = 1; step <= 5; ++step) {
+        TEST_ASSERT_FALSE(aux.advanceTension(pos, zeroLoad, kLengthSign, 0x0F));
+        TEST_ASSERT_EQUAL_INT16(1000 - step * 20, aux.goal[0]);
+        TEST_ASSERT_EQUAL_INT16(-1000 + step * 20, aux.goal[1]);
+        TEST_ASSERT_FALSE(aux.advanceTension(pos, zeroLoad, kLengthSign, 0x0F));
+        for (int i = 0; i < 4; ++i) pos[i] = aux.goal[i];
+    }
+    TEST_ASSERT_TRUE(aux.advanceTension(pos, zeroLoad, kLengthSign, 0x0F));
+    const int16_t expected[4] = {900, -900, 900, -900};
+    TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
+}
+
+void test_tension_finishes_axes_independently(void) {
+    moveaux::Adjustment aux;
+    int16_t pos[4] = {1000, -1000, 1000, -1000};
+    const int16_t load[4] = {70, 0, 70, 0};
+    aux.beginTension(pos);
+    for (int step = 0; step < 5; ++step) {
+        TEST_ASSERT_FALSE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+        TEST_ASSERT_EQUAL_INT16(1000, aux.goal[0]);
+        TEST_ASSERT_EQUAL_INT16(1000, aux.goal[2]);
+        for (int i = 0; i < 4; ++i) pos[i] = aux.goal[i];
+    }
+    TEST_ASSERT_TRUE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+}
+
+void test_tension_preserves_multi_turn_limits(void) {
+    moveaux::Adjustment aux;
+    int16_t pos[4] = {-SERVO_MULTI_MAX_COUNTS + 10, SERVO_MULTI_MAX_COUNTS - 10, 0, 0};
+    const int16_t load[4] = {0, 0, 70, 70};
+    aux.beginTension(pos);
+    TEST_ASSERT_FALSE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+    TEST_ASSERT_EQUAL_INT16(-SERVO_MULTI_MAX_COUNTS, aux.goal[0]);
+    TEST_ASSERT_EQUAL_INT16(SERVO_MULTI_MAX_COUNTS, aux.goal[1]);
+    for (int i = 0; i < 4; ++i) pos[i] = aux.goal[i];
+    TEST_ASSERT_TRUE(aux.advanceTension(pos, load, kLengthSign, 0x0F));
+}
+
+
+static const int16_t kStopped[4] = {0, 0, 0, 0};
+static const uint8_t kNotMoving[4] = {0, 0, 0, 0};
+
+void test_settle_diagnostic_reports_only_confirmed_sample_time(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    TEST_ASSERT_EQUAL_UINT32(0, gate.confirmedMs());
+    for (uint32_t now = 0; now <= 40; now += 20)
+        gate.update(pos, kStopped, kNotMoving, 0x0F, now);
+    TEST_ASSERT_EQUAL_UINT32(40, gate.confirmedMs());
+    gate.reset();
+    TEST_ASSERT_EQUAL_UINT32(0, gate.confirmedMs());
+}
+
+void test_settle_diagnostic_handles_clock_wrap_and_feedback_gap(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    const uint32_t start = UINT32_MAX - 40;
+    for (uint32_t elapsed = 0; elapsed <= 60; elapsed += 20)
+        gate.update(pos, kStopped, kNotMoving, 0x0F, start + elapsed);
+    TEST_ASSERT_EQUAL_UINT32(60, gate.confirmedMs());
+    gate.update(pos, kStopped, kNotMoving, 0x0F, start + 160);
+    TEST_ASSERT_EQUAL_UINT32(0, gate.confirmedMs());
+    gate.update(pos, kStopped, kNotMoving, 0x07, start + 180);
+    TEST_ASSERT_EQUAL_UINT32(0, gate.confirmedMs());
+}
+
+void test_move_timeout_budget_is_doubled_as_a_whole(void) {
+    TEST_ASSERT_EQUAL_UINT32(1000, moveaux::scaledTimeout(500));
+    TEST_ASSERT_EQUAL_UINT32(1380, moveaux::scaledTimeout(690));
+}
+
+void test_settle_requires_full_100_ms_with_repeated_fresh_samples(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    for (uint32_t now = 0; now < MOVE_LOAD_SETTLE_MS; now += MOTION_TASK_PERIOD_MS)
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
+    TEST_ASSERT_TRUE(gate.update(pos, kStopped, kNotMoving, 0x0F, MOVE_LOAD_SETTLE_MS));
+}
+
+void test_approach_accepts_logged_endpoint_residual_within_five_counts(void) {
+    const int16_t pos[4] = {753, 1381, 298, 3017};
+    const int32_t goal[4] = {755, 1384, 299, 3019};
+    TEST_ASSERT_TRUE(moveaux::atGoal(pos, goal, MovePhase::APPROACHING));
+    TEST_ASSERT_FALSE(moveaux::atGoal(pos, goal, MovePhase::PRE_RELAXING));
+    TEST_ASSERT_FALSE(moveaux::atGoal(pos, goal, MovePhase::TENSIONING));
+    const int16_t boundary[4] = {750, 1389, 299, 3019};
+    TEST_ASSERT_TRUE(moveaux::atGoal(boundary, goal, MovePhase::APPROACHING));
+    const int16_t outsideBelow[4] = {749, 1384, 299, 3019};
+    const int16_t outsideAbove[4] = {755, 1390, 299, 3019};
+    TEST_ASSERT_FALSE(moveaux::atGoal(outsideBelow, goal, MovePhase::APPROACHING));
+    TEST_ASSERT_FALSE(moveaux::atGoal(outsideAbove, goal, MovePhase::APPROACHING));
+}
+
+void test_move_settles_logged_small_speed_only_after_stable_window(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {753, 1381, 298, 3017};
+    const int16_t speed[4] = {50, -50, 0, 0};
+    for (uint32_t elapsed = 0; elapsed < 100; elapsed += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F,
+                                     elapsed));
+    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, 100));
+    TEST_ASSERT_EQUAL_UINT32(100, gate.confirmedMs());
+}
+
+void test_approach_still_rejects_moving_flag_and_speed_above_limit(void) {
+    const int16_t pos[4] = {753, 1381, 298, 3017};
+    const int16_t smallSpeed[4] = {50, -50, 0, 0};
+    const int16_t positiveSpeed[4] = {51, 0, 0, 0};
+    const int16_t negativeSpeed[4] = {0, -51, 0, 0};
+    const uint8_t moving[4] = {0, 1, 0, 0};
+    TEST_ASSERT_FALSE(moveaux::motionDetected(smallSpeed, kNotMoving));
+    TEST_ASSERT_TRUE(moveaux::motionDetected(positiveSpeed, kNotMoving));
+    TEST_ASSERT_TRUE(moveaux::motionDetected(negativeSpeed, kNotMoving));
+    TEST_ASSERT_TRUE(moveaux::motionDetected(smallSpeed, moving));
+    const int16_t* speeds[] = {positiveSpeed, negativeSpeed, smallSpeed};
+    for (const int16_t* speed : speeds) {
+        moveaux::SettleGate gate;
+        const uint8_t* flags = speed == smallSpeed ? moving : kNotMoving;
+        for (uint32_t elapsed = 0; elapsed <= 200; elapsed += 20)
+            TEST_ASSERT_FALSE(gate.update(pos, speed, flags, 0x0F,
+                                         elapsed));
+    }
+}
+
+void test_approach_small_speed_cannot_mask_continued_position_drift(void) {
+    moveaux::SettleGate gate;
+    int16_t pos[4] = {753, 1381, 298, 3017};
+    const int16_t speed[4] = {50, 0, 0, 0};
+    for (uint32_t elapsed = 0; elapsed <= 200; elapsed += 20) {
+        ++pos[0];
+        TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F,
+                                     elapsed));
+    }
+}
+
+void test_small_speed_still_requires_fresh_feedback_and_new_settle_after_target_change(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {753, 1381, 298, 3017};
+    const int16_t speed[4] = {50, -50, 0, 0};
+    for (uint32_t now = 0; now <= 80; now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F, now));
+    TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x07, 100));
+    for (uint32_t now = 120; now < 220; now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F, now));
+    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, 220));
+    gate.reset();
+    for (uint32_t now = 240; now < 340; now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F, now));
+    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, 340));
+}
+
+void test_settle_rejects_motion_from_either_speed_or_flag(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    const int16_t reverseSpeed[4] = {0, -51, 0, 0};
+    const uint8_t moving[4] = {0, 0, 0, 1};
+    for (uint32_t now = 0; now <= 200; now += 20) {
+        TEST_ASSERT_FALSE(gate.update(pos, reverseSpeed, kNotMoving, 0x0F, now));
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, moving, 0x0F, now));
+    }
+    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, 220));
+}
+
+void test_settle_drift_is_measured_from_anchor_not_previous_sample(void) {
+    moveaux::SettleGate gate;
+    int16_t pos[4] = {1000, 1000, 1000, 1000};
+    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, 0));
+    for (uint32_t now = 20; now <= 160; now += 20) {
+        ++pos[0];
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
+    }
+}
+
+void test_missing_feedback_restarts_full_settle_wait(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    for (uint32_t now = 0; now <= 80; now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
+    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0B, 100));
+    for (uint32_t now = 120; now < 220; now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
+    TEST_ASSERT_TRUE(gate.update(pos, kStopped, kNotMoving, 0x0F, 220));
+}
+
+void test_feedback_gap_cannot_count_as_confirmed_stationary_time(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, 0));
+    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, 100));
+}
+
+void test_new_target_resets_settle_timer_and_clock_wrap_is_supported(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {1000, 1000, 1000, 1000};
+    const uint32_t start = UINT32_MAX - 40;
+    for (uint32_t elapsed = 0; elapsed < 100; elapsed += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, start + elapsed));
+    TEST_ASSERT_TRUE(gate.update(pos, kStopped, kNotMoving, 0x0F, start + 100));
+    gate.reset();
+    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, start + 120));
+}
+
+void test_tension_ignores_high_load_until_feedback_is_settled(void) {
+    moveaux::Adjustment aux;
+    const int16_t pos[4] = {1000, -1000, 1000, -1000};
+    const int16_t high[4] = {244, 228, 204, 252};
+    aux.beginTension(pos);
+    for (int i = 0; i < 6; ++i)
+        TEST_ASSERT_FALSE(aux.advanceTension(pos, high, kLengthSign, 0));
+    TEST_ASSERT_EQUAL_INT16_ARRAY(pos, aux.goal, 4);
+    TEST_ASSERT_TRUE(aux.advanceTension(pos, high, kLengthSign, 0x0F));
+}
+
+int main(int argc, char** argv) {
+    UNITY_BEGIN();
+    RUN_TEST(test_settle_diagnostic_reports_only_confirmed_sample_time);
+    RUN_TEST(test_settle_diagnostic_handles_clock_wrap_and_feedback_gap);
+    RUN_TEST(test_configured_release_decreases_raw_counts_on_all_axes);
+    RUN_TEST(test_configured_tension_increases_raw_counts_on_all_axes);
+    RUN_TEST(test_move_timeout_budget_is_doubled_as_a_whole);
+    RUN_TEST(test_settle_requires_full_100_ms_with_repeated_fresh_samples);
+    RUN_TEST(test_approach_accepts_logged_endpoint_residual_within_five_counts);
+    RUN_TEST(test_move_settles_logged_small_speed_only_after_stable_window);
+    RUN_TEST(test_approach_still_rejects_moving_flag_and_speed_above_limit);
+    RUN_TEST(test_approach_small_speed_cannot_mask_continued_position_drift);
+    RUN_TEST(test_small_speed_still_requires_fresh_feedback_and_new_settle_after_target_change);
+    RUN_TEST(test_settle_rejects_motion_from_either_speed_or_flag);
+    RUN_TEST(test_settle_drift_is_measured_from_anchor_not_previous_sample);
+    RUN_TEST(test_missing_feedback_restarts_full_settle_wait);
+    RUN_TEST(test_feedback_gap_cannot_count_as_confirmed_stationary_time);
+    RUN_TEST(test_new_target_resets_settle_timer_and_clock_wrap_is_supported);
+    RUN_TEST(test_tension_ignores_high_load_until_feedback_is_settled);
+
+    RUN_TEST(test_single_static_high_load_sample_does_not_abort);
+    RUN_TEST(test_sustained_load_trips_on_third_sample_at_threshold);
+    RUN_TEST(test_alternating_overloaded_axes_do_not_share_a_counter);
+    RUN_TEST(test_load_below_threshold_breaks_consecutive_samples);
+    RUN_TEST(test_missing_feedback_cannot_reuse_stale_load);
+    RUN_TEST(test_other_missing_axis_does_not_mask_fresh_axis_overload);
+    RUN_TEST(test_new_target_resets_overload_history);
+    RUN_TEST(test_release_all_axes_in_cable_length_direction);
+    RUN_TEST(test_release_rejects_incomplete_travel_before_any_axis_moves);
+    RUN_TEST(test_release_waits_for_every_axis_and_keeps_original_goal);
+    RUN_TEST(test_tension_starts_from_actual_position_and_retracts);
+    RUN_TEST(test_tension_waits_for_previous_step_before_adding_another);
+    RUN_TEST(test_tension_threshold_is_checked_only_after_step_arrives);
+    RUN_TEST(test_tension_limit_requires_actual_arrival_of_final_step);
+    RUN_TEST(test_tension_finishes_axes_independently);
+    RUN_TEST(test_tension_preserves_multi_turn_limits);
+    return UNITY_END();
+}
