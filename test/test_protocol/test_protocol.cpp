@@ -1,4 +1,4 @@
-// test_protocol.cpp — 行协议解析核心单测（native，dev_plan P5）
+// test_protocol.cpp — 行协议解析核心单测（native）
 // 覆盖 parseLine 三态输出与全部命令分支、权限表、边界值。
 // 断言纪律：本项目 Unity 默认 UNITY_EXCLUDE_DOUBLE → 浮点比较一律显式 TEST_ASSERT_TRUE。
 

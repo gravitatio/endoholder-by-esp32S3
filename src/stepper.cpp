@@ -1,22 +1,21 @@
-// stepper.cpp — Stepper 实现（dev_plan P4）
+// stepper.cpp — Stepper 实现
 // 相序（位序 AIN1,AIN2,BIN1,BIN2）：1010 → 0110 → 0101 → 1001；反向逆序；停止 0000 释放绕组。
 // 引脚：AIN1=12 AIN2=11 BIN1=13 BIN2=14（PWMA=10/PWMB=21 上电拉高，不参与相序）。
 
 #include "stepper.h"
 
 namespace {
-// 每一步的置位/清位掩码（GPIO 位 12,11,13,14）
+// 每一步的置位/清位掩码，唯一引脚来源为 project_config.h。
 struct Phase { uint32_t set; uint32_t clr; };
 const Phase kPhase[4] = {
-    { (1u << 12) | (1u << 13), (1u << 11) | (1u << 14) }, // 1010
-    { (1u << 11) | (1u << 13), (1u << 12) | (1u << 14) }, // 0110
-    { (1u << 11) | (1u << 14), (1u << 12) | (1u << 13) }, // 0101
-    { (1u << 12) | (1u << 14), (1u << 11) | (1u << 13) }, // 1001
+    { (1u << STEP_AIN1) | (1u << STEP_BIN1), (1u << STEP_AIN2) | (1u << STEP_BIN2) }, // 1010
+    { (1u << STEP_AIN2) | (1u << STEP_BIN1), (1u << STEP_AIN1) | (1u << STEP_BIN2) }, // 0110
+    { (1u << STEP_AIN2) | (1u << STEP_BIN2), (1u << STEP_AIN1) | (1u << STEP_BIN1) }, // 0101
+    { (1u << STEP_AIN1) | (1u << STEP_BIN2), (1u << STEP_AIN2) | (1u << STEP_BIN1) }, // 1001
 };
-const uint32_t kAllPins = (1u << 12) | (1u << 11) | (1u << 13) | (1u << 14);
+const uint32_t kAllPins = (1u << STEP_AIN1) | (1u << STEP_AIN2) | (1u << STEP_BIN1) | (1u << STEP_BIN2);
 }
 
-hw_timer_t* Stepper::sTimer = nullptr;
 QueueHandle_t Stepper::sEventQueue = nullptr;
 portMUX_TYPE Stepper::sMux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool    Stepper::sRunning   = false;
@@ -62,7 +61,7 @@ void IRAM_ATTR Stepper::isr() {
     portEXIT_CRITICAL_ISR(&sMux);
 }
 
-bool Stepper::init(QueueHandle_t eventQueue) {
+void Stepper::init(QueueHandle_t eventQueue) {
     sEventQueue = eventQueue;
 
     pinMode(STEP_AIN1, OUTPUT);
@@ -79,14 +78,13 @@ bool Stepper::init(QueueHandle_t eventQueue) {
     digitalWrite(STEP_PWMA, HIGH);
     digitalWrite(STEP_PWMB, HIGH);
 
-    sTimer = timerBegin(0, 80, true);              // 80 MHz / 80 = 1 MHz
-    timerAttachInterrupt(sTimer, &Stepper::isr, true);
-    timerAlarmWrite(sTimer, STEP_PERIOD_US, true); // 2000 µs 自动重载
-    timerAlarmEnable(sTimer);
-    return true;
+    hw_timer_t* timer = timerBegin(0, 80, true);   // 80 MHz / 80 = 1 MHz
+    timerAttachInterrupt(timer, &Stepper::isr, true);
+    timerAlarmWrite(timer, STEP_PERIOD_US, true); // 2000 µs 自动重载
+    timerAlarmEnable(timer);
 }
 
-bool Stepper::feed(int32_t steps) {
+void Stepper::feed(int32_t steps) {
     portENTER_CRITICAL(&sMux);
     if (steps > 0) {
         sDir = 1;
@@ -99,7 +97,6 @@ bool Stepper::feed(int32_t steps) {
     }
     sRunning = true;
     portEXIT_CRITICAL(&sMux);
-    return true;
 }
 
 void Stepper::stop() {

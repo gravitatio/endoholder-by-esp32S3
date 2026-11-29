@@ -1,6 +1,6 @@
 # RCM-endoholder 固件通信流程手册
 
-> 更新日期：2026-11-25；四路计数增加=收绳、减少=放绳；MOVE连续到终点，张紧以停稳后的Load达标为准；按等待步骤报告TIMEOUT_1..4，超时预算整体放宽2倍。
+> 更新日期：2026-11-26；四路计数增加=收绳、减少=放绳；MOVE连续到终点，张紧以停稳后的Load达标为准；按等待步骤报告TIMEOUT_1..4，超时预算整体放宽2倍。
 > USB CDC：115200 8N1；舵机总线：1 Mbps 8N1。普通模式为文本行，DEBUG 为二进制透传。
 > 本文是源码行为说明，示例数值用于解释格式，不代表实机验证记录。MOVE 的当前实现问题见第 15 节。
 >
@@ -102,7 +102,7 @@ S1,pos=0,load=0,volt=80,temp=31
 S2,pos=0,load=0,volt=80,temp=31
 S3,pos=0,load=0,volt=80,temp=31
 S4,pos=0,load=0,volt=80,temp=31
-BUS,errors=0,bad=0,stale=0,multi=15
+BUS,errors=0,stale=0,multi=15
 STEP,pos=0,state=IDLE,drop=0
 REF,0,0,0,0 len=0.00,0.00,0.00,0.00 mm
 HOLD,state=OFF,min=30,target=50
@@ -112,7 +112,7 @@ END
 
 字段含义：`STAT` 行包含模式、ZERO 标志、平台坐标和进给位置/状态；坐标无效时为 `?`。`pos`=多圈绝对计数（有符号，±30719）；`load`=负载原始幅值（同步反馈将方向位去除并取绝对值，不是实测绳张力）；`volt`=电压(0.1V)；`temp`=温度(℃)；`BUS multi`=多圈模式掩码（15=四路全部启用，非 15 时 MOVE/ZERO 被拒）；`STEP drop`=步进事件丢弃数；`DROPPED evt`=舵机事件队列溢出丢最旧事件的累计数。
 
-`errors`/`bad` 当前均在一次四路同步读取不完整时递增，重新初始化总线会清零。`stale=1` 表示连续 3 次同步读取不完整；正常运动周期为 20 ms，实际延迟还受总线超时和命令执行影响。电压/温度读取失败也会显示 0，需要结合错误计数判断。
+`errors` 在一次四路同步读取不完整时递增，重新初始化总线会清零。原先同值重复的 `bad` 字段已删除。`stale=1` 表示连续 3 次同步读取不完整；正常运动周期为 20 ms，实际延迟还受总线超时和命令执行影响。电压/温度读取失败也会显示 0，需要结合错误计数判断。
 
 `multi` 的 bit0..3 对应配置数组中的四路，例如 `multi=5` 为第 1、3 路；它在总线初始化时检测，不是每拍重新检测。修改舵机参数或重新接线后应重新初始化并核对。
 
@@ -197,9 +197,9 @@ PAIR 细节：`PAIR 2 100` → `OK,PAIR`（2/4 路）；`PAIR 3 100` → `ERR,PA
 
 ## 5. START 与 MOVE 流程
 
-MOVE目标活动空间为以 `(0,0)` 为中心、边长 **72 mm**、两条对角线分别与X/Y轴重合的正方形。判定公式为 `|x|+|y| ≤ 72/√2 mm`（约50.911688 mm），边界允许；四个顶点约为 `(±50.911688,0)`、`(0,±50.911688)`。沿 `x=y` 方向，边界坐标约为 `(±25.455844,±25.455844)`。这些小数为近似值，发送靠近边界的坐标时避免向外舍入。
+MOVE目标活动空间为以 `(0,0)` 为中心、边长 **85 mm**、两条对角线分别与X/Y轴重合的正方形。判定公式为 `|x|+|y| ≤ 85/√2 mm`（约60.104076 mm），边界允许；四个顶点约为 `(±60.104076,0)`、`(0,±60.104076)`。沿 `x=y` 方向，边界坐标约为 `(±30.052038,±30.052038)`。这些小数为近似值，发送靠近边界的坐标时避免向外舍入。
 
-例如 `MOVE 25 25`、`MOVE -40 10` 在范围内；`MOVE 35 35`、`MOVE 51 0` 越界，立即返回 `ERR,MOVE,OUT_OF_RANGE,运动范围超限`，不会入队、起步放绳或打断现有后台补紧。参数在 [project_config.h](../include/project_config.h) 的 `MOVE_WORKSPACE_SIDE_MM`；解析端和Core1执行前使用同一判定，模型自身的几何可行性检查仍保留。
+例如 `MOVE 25 25`、`MOVE -40 10`、`MOVE 51 0` 在范围内；`MOVE 35 35`、`MOVE 61 0` 越界，立即返回 `ERR,MOVE,OUT_OF_RANGE,运动范围超限`，不会入队、起步放绳或打断现有后台补紧。参数在 [project_config.h](../include/project_config.h) 的 `MOVE_WORKSPACE_SIDE_MM`；解析端和Core1执行前使用同一判定，模型自身的几何可行性检查仍保留。
 
 此范围限制MOVE请求的目标坐标；实际绳长插补路径、起步放绳和张紧偏移不构成严格的笛卡尔轨迹边界保证。ZERO标定、JOG/PAIR调试及DEBUG原始透传仍按各自规则运行。
 
@@ -223,15 +223,15 @@ MOVE 按以下顺序执行：
 
 触发后各路按现有张紧规则恢复至 `MOVE_LOAD_TENSION(50)`：Load不足且目标误差≤10 counts时收绳20 counts；已达到50的路保留产生拉力的原目标。每次下发新目标重新确认停稳，四路当前Load都达到50后发 `EVT,HOLD,DONE`，继续监测。30～49之间不主动触发新一轮，避免阈值附近反复补紧。补紧可能微调平台实际位置，DIAG坐标仍由实际反馈计算；HOLD完成事件只表示Load恢复，不是一次新的MOVE位置验收。
 
-补紧每小步超时1000 ms；同一路静态Load≥120连续3次触发过载。单路累计追加目标最多350 counts（约4.83 mm绳长），以进入START或成功MOVE后的实际位置为基准；每轮 `HOLD,DONE` 不重置累计预算。达到行程/多圈边界仍不足、超时或过载时，输出对应 `EVT,HOLD,...` 和 `HOLD_FAULT`、`HOLD_WAIT`、四路M1..M4快照，并尝试保持当前位置、关闭自动补紧。HOLD快照复用MOVE字段，`step_no`为本次启用以来累计下发的小步数，`seg=0/0`。失败后不会自动重试；检查后可重新发送START，或让一次新的MOVE成功完成以恢复监测。
+补紧每小步超时1000 ms；同一路静态Load≥120连续3次触发过载。单路累计追加目标最多350 counts（约4.83 mm绳长），以进入START或成功MOVE后的实际位置为基准；每轮 `HOLD,DONE` 不重置累计预算。达到行程/多圈边界仍不足、超时或过载时，输出对应 `EVT,HOLD,...` 和 `HOLD_FAULT`、`HOLD_WAIT`、四路M1..M4快照，并尝试保持当前位置、关闭自动补紧。HOLD快照复用MOVE字段，`step_no`为本次启用以来累计下发的小步数。失败后不会自动重试；检查后可重新发送START，或让一次新的MOVE成功完成以恢复监测。
 
 `STOP` 或退出START会关闭后台补紧；再次START才重新启用。有效新MOVE可直接中断后台补紧，不因HOLD正在调整而返回MOVE BUSY；该MOVE成功后重新监测，失败则保持关闭。STANDBY、INIT和DEBUG不自动补紧，便于装夹和调零。
 
 DIAG新增 `HOLD,state=MONITORING,min=30,target=50`：`OFF`=关闭/正在MOVE，`WAITING`=START后等待参考、模式及四路有效反馈，`MONITORING`=已启用并等待静态低载，`ADJUSTING`=正在补紧或等待小步停稳。可在 [project_config.h](../include/project_config.h) 修改 `LOAD_HOLD_ENABLE`、`LOAD_HOLD_MIN`、`LOAD_HOLD_LOW_TICKS`，恢复目标沿用 `MOVE_LOAD_TENSION`，必须大于最低触发值。
 
-Load是舵机驱动输出PWM占空比的幅值，阈值120/50对应名义12%/5%输出指标，不是实际绳张力或扭矩读数。起步读取失败、完整30 counts放绳会超多圈边界时，发 `EVT,MOVE,CHECK_FAIL` 并拒绝执行。运动中缺少任一路本拍反馈时不推进阶段或累加张紧目标，但超时计时继续；舵机仍可能执行已下发目标。
+Load是舵机驱动输出PWM占空比的幅值，阈值120/50对应名义12%/5%输出指标，不是实际绳张力或扭矩读数。起步读取失败、完整30 counts放绳会超多圈边界时，发 `EVT,MOVE,REJECTED,reason=...` 并拒绝执行（未动作，后台补紧不受影响）。运动中缺少任一路本拍反馈时不推进阶段或累加张紧目标，本拍也不消耗超时预算（截止时间整体后移）；连续丢失超过 `MOVE_FEEDBACK_LOST_MS`（默认1000 ms）才以 `EVT,MOVE,NO_FEEDBACK` 中止。舵机仍可能执行已下发目标。
 
-放绳与正式移动：到位窗口均为±5 counts（约0.069 mm绳长），四路本拍反馈均有效、速度幅值≤50、移动标志（地址66）为0，并连续100 ms相对稳定窗口起始位置漂移≤2 counts，才判定停稳。张紧：同样要求四路有效反馈、速度幅值≤50、连续100 ms漂移≤2 counts，但不把位置到位和moving=0作为Load采样前提；低弹性绳受力后，目标未到可能使moving持续为1。Load达标时允许有位置残差，Load不足时只有误差≤10 counts才追加目标。
+放绳到位窗口±5 counts（约0.069 mm绳长）、正式移动终点窗口±10 counts（约0.138 mm绳长），四路本拍反馈均有效、速度幅值≤50、移动标志（地址66）为0，并连续100 ms相对稳定窗口起始位置漂移≤2 counts，才判定停稳。张紧：同样要求四路有效反馈、速度幅值≤50、连续100 ms漂移≤2 counts，但不把位置到位和moving=0作为Load采样前提；低弹性绳受力后，目标未到可能使moving持续为1。Load达标时允许有位置残差，Load不足时只有误差≤10 counts才追加目标。
 
 单帧低速或 `moving=0` 均不等于已经停稳。速度超限、位置漂移、反馈缺失、采样间隔超过40 ms或下发新目标都会重新确认稳定窗口；放绳和正式移动还会因超出到位窗口或moving非0而重新等待。张紧时仍不使用实际运动过程的Load作为完成依据。上述计数窗口是绳长容差，张紧后平台x/y仍各自检查≤2 mm。
 
@@ -242,18 +242,18 @@ Load是舵机驱动输出PWM占空比的幅值，阈值120/50对应名义12%/5%�
 | 超时事件 | 对应等待步骤 | `step_no` | 当前预算 |
 |---|---|---|---|
 | `EVT,MOVE,TIMEOUT_1` | 起步放绳到位并停稳 | 1 | 1000 ms |
-| `EVT,MOVE,TIMEOUT_2` | 正式移动到最终目标、停稳及静态Load确认 | 1，与`seg=1/1`一致 | `2×[floor(T_ms×1.5)+640] ms` |
+| `EVT,MOVE,TIMEOUT_2` | 正式移动到最终目标、停稳及静态Load确认 | 1 | `2×[floor(T_ms×1.5)+640] ms` |
 | `EVT,MOVE,TIMEOUT_3` | 进入终点张紧后、首个收绳小步前的停稳等待 | 0 | 1000 ms |
 | `EVT,MOVE,TIMEOUT_4` | 张紧小步等待实际停稳；或Load不足且位置误差>10 counts，无法继续追加 | 从1起计，每次下发新的小步加1 | 每小步1000 ms |
 
-`MOVE_FAULT`附带 `step`（对应TIMEOUT后缀）、`step_no`、`wait_ms`（本步骤已等待时间）、`limit_ms`（本步骤超时预算）及`seg`（兼容字段：起步为0/0，正式移动和张紧为1/1）。真正触发超时的条件仍是本步骤时间超过预算；编号和诊断字段不改变动作目标、速度或等待阈值。
+`MOVE_FAULT`附带 `step`（对应TIMEOUT后缀）、`step_no`、`wait_ms`（本步骤已等待时间）、`limit_ms`（本步骤超时预算）。真正触发超时的条件仍是本步骤时间超过预算；编号和诊断字段不改变动作目标、速度或等待阈值。
 
 `MOVE_WAIT`解释最近一次推进检查卡在哪里：
 
 | `last` | 最近阻止推进的条件 |
 |---|---|
 | `FEEDBACK` | 至少一路当拍反馈缺失，查看四路`fresh` |
-| `POSITION` | 放绳/正式移动至少一路误差>5 counts；张紧则为停稳后仍Load<50且误差>10 counts，无法追加 |
+| `POSITION` | 放绳至少一路误差>5 counts（正式移动>10 counts）；张紧则为停稳后仍Load<50且误差>10 counts，无法追加 |
 | `MOVING` | 至少一路速度幅值>50；放绳/正式移动还会检查移动标志非0，张紧不依赖该标志 |
 | `SETTLING` | 当前速度条件满足，但连续稳定100 ms尚未确认；位置漂移或采样间隔可能使其重新计时 |
 | `LOAD_CONFIRM` | 最终移动目标已到位停稳，静态Load超限；正在等回落或连续3次有效超限确认 |
@@ -265,7 +265,7 @@ TIMEOUT_1..4/OVERLOAD，以及张紧行程不足导致的CHECK_FAIL，都会输�
 
 ```text
 EVT,MOVE,TIMEOUT_1
-MOVE_FAULT,phase=PRE_RELAXING,step=1,step_no=1,wait_ms=1020,limit_ms=1000,seg=0/0
+MOVE_FAULT,phase=PRE_RELAXING,step=1,step_no=1,wait_ms=1020,limit_ms=1000
 MOVE_WAIT,last=POSITION,settled_ms=0,need_ms=100
 M1,pos=976,goal=970,err=-6,load=0,fresh=1,speed=0,moving=0
 M2,pos=970,goal=970,err=0,load=0,fresh=1,speed=0,moving=0
@@ -273,7 +273,7 @@ M3,pos=970,goal=970,err=0,load=0,fresh=1,speed=0,moving=0
 M4,pos=970,goal=970,err=0,load=0,fresh=1,speed=0,moving=0
 ```
 
-`phase`分别为起步放绳`PRE_RELAXING`、连续移动`APPROACHING`、终点张紧`TENSIONING`；`wait_ms`为当前放绳目标/最终移动目标/张紧小步已用时间；`seg`为兼容诊断字段，起步为0/0，正式移动和张紧为1/1。`err=goal-pos`，`fresh=1`表示故障当拍该路反馈有效；`speed`为带方向的当前速度寄存器值，`moving`为地址66的移动标志。这些数据通过事件队列保存，不受停止后位置/Load变化影响；后续DIAG不能替代故障快照。放绳/正式移动容差为±5 counts；张紧Load不足时追加目标的窗口为±10 counts，Load达标则不要求进入该窗口。
+`phase`分别为起步放绳`PRE_RELAXING`、连续移动`APPROACHING`、终点张紧`TENSIONING`；`wait_ms`为当前放绳目标/最终移动目标/张紧小步已用时间。`err=goal-pos`，`fresh=1`表示故障当拍该路反馈有效；`speed`为带方向的当前速度寄存器值，`moving`为地址66的移动标志。这些数据通过事件队列保存，不受停止后位置/Load变化影响；后续DIAG不能替代故障快照。放绳容差±5 counts、正式移动容差±10 counts；张紧Load不足时追加目标的窗口为±10 counts，Load达标则不要求进入该窗口。
 
 DIAG 中的 STAT 行格式：
 
@@ -288,7 +288,7 @@ STAT,START,1,20.00,10.00,142.25,0,IDLE
 ```text
 > MOVE 20 10         ← 未 ZERO
 ERR,MOVE,NOT_ZEROED
-> MOVE 35 35         ← 超出72mm正方形活动范围
+> MOVE 35 35         ← 超出85mm正方形活动范围
 ERR,MOVE,OUT_OF_RANGE,运动范围超限
 > MOVE 80 0          ← 同样优先由活动范围检查拒绝
 ERR,MOVE,OUT_OF_RANGE,运动范围超限
@@ -414,7 +414,7 @@ sms_sts.LockEprom(2);                  // 新 ID，向锁寄存器写 1
 PING：FF FF <新ID> 02 01 <校验>
 ```
 
-当前主固件没有 `SETID` 文本命令；`reference/IDchanger.cpp` 中的 `SETID <old_id> <new_id>` 属于独立参考程序，不会由 DEBUG 执行。正常模式的 `PING <id>` 也只能用 1..4 的参数格式，且实际探测四路；单独配置或任意 ID 验证应在 DEBUG 下发二进制 PING。
+当前主固件没有 `SETID` 文本命令；改 ID 使用本节的 DEBUG 原始协议帧。正常模式的 `PING <id>` 也只能用 1..4 的参数格式，且实际探测四路；单独配置或任意 ID 验证应在 DEBUG 下发二进制 PING。
 
 整机运行仍要求配置顺序与绳索对应：`SERVO_IDS[0..3]` 对应 `+x,+y,-x,-y`，默认 `{1,2,3,4}`。建议把各舵机配置成默认 ID 后再接回四路；若确需改变整机 ID 映射，更新 [project_config.h](../include/project_config.h) 的 `SERVO_IDS`，保持四个 ID 唯一并重新编译烧录。改 ID 后必须检查映射并重新建立 ZERO 参考。
 
@@ -452,7 +452,7 @@ ESP32 重启会丢失本次手动 ZERO，并重新加载配置预设；预设禁
 ```
 > DIAG
 ...
-BUS,errors=0,bad=0,stale=0,multi=15    ← multi=15 四路均启用多圈模式
+BUS,errors=0,stale=0,multi=15    ← multi=15 四路均启用多圈模式
 ```
 
 `multi≠15` 时，分别在 INIT 中 ZERO、在 START 且已 ZERO 时 MOVE，会得到如下执行错误（模式和 ZERO 的检查优先于多圈检查）：
@@ -588,6 +588,8 @@ STAT,STANDBY,1,0.00,0.00,144.00,50,IDLE
 | `EVT,MODE,DEBUG_READY` | 透传就绪 |
 | `EVT,MODE,STANDBY_READY` | 总线重新初始化流程已执行；还需 PING/DIAG 确认四路在线 |
 
+故障快照已移除旧分段字段 `seg`，使用 `phase`、`step`、`step_no` 定位当前步骤；TIMEOUT 编号和判断条件不变。
+
 TIMEOUT_1..4都会中止MOVE并尝试保持当前位置，随后输出MOVE_FAULT、MOVE_WAIT及四路M1..M4；字段解释见第5节。上位机如原先按完整字符串匹配 `EVT,MOVE,TIMEOUT`，需改为识别 `EVT,MOVE,TIMEOUT_` 前缀。
 
 ---
@@ -600,9 +602,9 @@ JOG/PAIR 正常完成、其监视超时、舵机 STOP 和普通模式切换中�
 |---|---|
 | JOG/PAIR \|delta\| | ≤ 2048 counts（≈28.3mm 绳长） |
 | 四路方向 | `SERVO_CABLE_LENGTH_SIGN={-1,-1,-1,-1}`；计数增加收绳、减少放绳；JOG/PAIR正值收绳 |
-| MOVE 目标活动范围 | 原点为中心的正方形，边长72 mm、对角线沿X/Y轴；`abs(x)+abs(y) ≤ 72/√2 mm`，边界允许，越界ERR,MOVE,OUT_OF_RANGE,运动范围超限 |
+| MOVE 目标活动范围 | 原点为中心的正方形，边长85 mm、对角线沿X/Y轴；`abs(x)+abs(y) ≤ 85/√2 mm`，边界允许，越界ERR,MOVE,OUT_OF_RANGE,运动范围超限 |
 | 模型几何范围 | rho ≤ 60.95mm，theta ≤ 25.04°；MOVE同时受较小的正方形活动范围约束 |
-| MOVE 正式移动 | 起步放绳实际到位后一次性下发最终目标；四路按全行程比例配速，只有终点检查到位窗口±5 counts（约0.069 mm绳长） |
+| MOVE 正式移动 | 起步放绳实际到位后一次性下发最终目标；四路按全行程比例配速，只有终点检查到位窗口±10 counts（约0.138 mm绳长） |
 | MOVE 起步放绳 | 四路各30 counts，约0.41 mm；固定目标只下发一次；1000 ms内进入±5 counts并停稳 |
 | MOVE 终点张紧 | 每步20 counts，停稳后Load≥50则保留原目标；Load不足且误差≤10 counts才追加；累计目标350 counts或多圈边界仍未达标时CHECK_FAIL，每个新小步超时1000 ms |
 | MOVE Load判定 | 动作中不判断；四路有效反馈、速度幅值≤50且连续100 ms漂移≤2 counts。正式移动另要求位置到位及moving=0，张紧无需位置到位或moving=0即可检查Load |
@@ -629,4 +631,4 @@ JOG/PAIR 正常完成、其监视超时、舵机 STOP 和普通模式切换中�
 5. **DEBUG 不是对所有字节序列完全透明。** 三个连续 `2B` 会进入退出候选状态，后续非换行时也未完整补发。调试修改 ID 的本手册示例不含该字节序列。
 6. **改 ID 会影响总线映射。** 原始改 ID 只修改舵机，不更新固件数组或 ZERO 参考。重新接回整机后确认四个 ID 唯一、绳序一致并重做 INIT/ZERO。只接单舵机退出 DEBUG 时四路初始化可能失败，此时 READY 不表示整机可运动。
 
-主机脚本 [host_check.py](../scripts/host_check.py) 目前也有不匹配之处：`ping` 分支发的是不带参数的 `PING`，且没有处理入队确认；`zero` 分支没有处理两个 `OK,ZERO`；`check` 会实际点动、进给并提交 MOVE。脚本 `raw` 始终将文本编码并追加 CRLF，不能直接发送 HEX 二进制帧。联调优先按本文手工操作，不要把该脚本的结果当成协议正确性的证明。
+旧版主机联调脚本及独立 ID 修改示例已移除。使用串口终端按本文操作；自编上位机须区分排队确认、执行结果和异步事件，DIAG 读取至 END。

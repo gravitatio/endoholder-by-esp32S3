@@ -1,7 +1,7 @@
 #pragma once
 // app_types.h — 模式/命令/事件枚举（纯 C++，无任何板级依赖）
 // 抽出独立头文件的理由：协议解析核心（protocol_core）需要进 native 单测，
-// 而 app_state.h 引入 Arduino/freertos 头文件 → 枚举必须放在纯头文件里（dev_plan 纪律）。
+// 而 app_state.h 引入 Arduino/freertos 头文件 → 枚举必须放在纯头文件里。
 
 #include <stdint.h>
 
@@ -19,6 +19,11 @@ enum class MoveWaitStep : uint8_t {
 // 最近一次运动任务检查中阻止推进的条件，不把停止后的反馈当作故障原因。
 enum class MoveWaitReason : uint8_t { NONE = 0, FEEDBACK, POSITION, MOVING, SETTLING, LOAD_CONFIRM, TENSION_LIMIT };
 
+// MOVE 在真正开始执行前被拒绝的原因（与执行中失败区分，避免命令像丢了一样）。
+enum class MoveRejectReason : uint8_t {
+    NONE = 0, MODE, BUSY, NOT_ZEROED, NO_MULTITURN, NO_FEEDBACK, GEOMETRY, RANGE, RELAX_LIMIT
+};
+
 // 随故障事件传递的当拍快照；停止后 Load/位置会变，不能用后续 DIAG 代替。
 struct MoveFaultSnapshot {
     MovePhase phase;
@@ -28,14 +33,13 @@ struct MoveFaultSnapshot {
     uint32_t waitMs;
     uint32_t timeoutMs;
     uint32_t settledMs;
-    int32_t segment;
-    int32_t segments;
     int16_t position[4];
     int16_t goal[4];
     int16_t load[4];
     int16_t speed[4];
     uint8_t moving[4];
     uint8_t freshMask;
+    int16_t lenResidual[4]; // 正解失败时每路 "实测绳长 − 模型反解绳长"，0.01 mm
 };
 
 // Core0→Core1 命令（cmdQueue 载荷；HELP/FEED 为 Core0 自服务、不进队列）
@@ -76,4 +80,11 @@ enum class Event : uint8_t {
     HOLD_LIMIT,        // a=累计行程/多圈边界受限的通道掩码
     HOLD_OVERLOAD,     // a=舵机ID，pos=当拍Load
     MOVE_RANGE,        // Core1执行前重复校验活动空间失败
+    MOVE_REJECTED,     // a=MoveRejectReason：开始执行前的拒绝，未动作、未关闭后台补紧
+    MOVE_NO_FEEDBACK,  // 连续丢包超过 MOVE_FEEDBACK_LOST_MS，按通信故障中止
+    MOVE_LANDING_FAIL, // 到位后正解与实际请求偏差超限（已尝试纠正）
+    MOVE_FK_FAIL,      // 正解不成立：四路绳长彼此不一致或超出模型（断电/方向/几何问题）
+    JOG_TIMEOUT,       // a=舵机ID：JOG/PAIR 超过预算，软件监视结束
+    JOG_WRITE_FAIL,    // 写目标无应答（与超行程区分）
+    ZERO_PRESET_MISMATCH, // a=超差通道掩码：上电首帧反馈与预设计数不一致
 };

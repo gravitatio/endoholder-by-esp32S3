@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
-// project_config.h — 全部可调参数集中于此，业务代码禁止散落魔法数字（dev_plan P2）。
-// 标注 [标定回填] 的值为保守初值，P3.5 标定后更新。
+// project_config.h — 全部可调参数集中于此。
+// 标注 [标定回填] 的值需根据实机速度、启动特性和负载基线更新。
 
 // ===== 主机通信 =====
 #define USB_BAUD 115200
@@ -10,6 +10,9 @@
 #define SERVO_UART_RX_PIN 41
 #define SERVO_UART_TX_PIN 42
 #define SERVO_UART_BAUD 1000000
+// 1 Mbps 下 11 字节包约 110 µs；超时只需覆盖最坏周转，过大只会在丢包时白等。
+#define SERVO_SYNC_TIMEOUT_MS 3   // syncRead 总超时
+#define SERVO_IO_TIMEOUT_MS 3     // 单字节超时
 // 绳序 +x,+y,-x,-y = ID 1,2,3,4；对边 (1,3)/(2,4)
 static const uint8_t SERVO_IDS[4]     = {1, 2, 3, 4};
 // 绳长增加（放绳）时，设备多圈计数的变化符号；每路只能为 +1 或 -1。
@@ -36,9 +39,9 @@ static constexpr float SERVO_COUNTS_PER_SPEED_UNIT =
 #define SERVO_HOLD_COUNTS_PER_S 1500 // 当前位置保持命令的请求速度，约22.0 rpm
 static constexpr uint16_t SERVO_JOG_SPEED =
     (uint16_t)(SERVO_JOG_COUNTS_PER_S / SERVO_COUNTS_PER_SPEED_UNIT + 0.5f); // 2007
-static constexpr uint16_t SERVO_MOVE_SPEED =
+static constexpr uint16_t SERVO_HOLD_SPEED =
     (uint16_t)(SERVO_HOLD_COUNTS_PER_S / SERVO_COUNTS_PER_SPEED_UNIT + 0.5f); // 1505，仅 holdServos 使用
-#define SERVO_MOVE_ACC 0             // [标定回填] acc=0 语义 P3.5 第 5 步验证后回填
+#define SERVO_MOVE_ACC 0             // [标定回填] acc=0 的启动特性需实机验证
 #define CALIB_MAX_COUNTS_PER_S 2000  // [标定回填] MOVE 物理速度预算及上限
 #define MOVE_MIN_TIME_FACTOR 1.25f   // 正式全行程时长 = max(下限, max|Δ|/标定速率 × 因子)
 #define MOVE_MIN_TIME_MS 50          // 正式全行程时长下限
@@ -82,9 +85,7 @@ static constexpr int32_t ZERO_PRESET_COUNTS[4] = {290, 816, 853, 3634};
 #define STEP_PWMA 10  // 上电拉高（防 TB6612 漂移）
 #define STEP_PWMB 21  // 上电拉高
 #define STEP_PERIOD_US 2000
-#define STEP_RATE_HZ 500
-// 全步相序（位序 AIN1,AIN2,BIN1,BIN2）；反向逆序；停止 0b0000 释放绕组
-static const uint8_t STEP_SEQ[4] = {0b1010, 0b0110, 0b0101, 0b1001};
+// 全步相序由 stepper.cpp 的 GPIO 掩码表实现；停止时释放绕组。
 
 // ===== 双核任务 =====
 #define USB_TASK_PERIOD_MS 1
@@ -94,19 +95,46 @@ static const uint8_t STEP_SEQ[4] = {0b1010, 0b0110, 0b0101, 0b1001};
 
 // ===== 判定阈值 =====
 #define FEEDBACK_STALE_TICKS 3        // 连续 3 拍 syncRead 失败 → 反馈过期
-#define MOVE_DONE_TOL_COUNTS 2        // 到位窗口 2 counts ≈ 0.028 mm
-#define MOVE_APPROACH_TOL_COUNTS 5   // 正式移动终点窗口，约0.069 mm绳长
+#define JOG_DONE_TOL_COUNTS 2         // JOG/PAIR 到位窗口 2 counts ≈ 0.028 mm
+#define MOVE_APPROACH_TOL_COUNTS 10   // 正式移动终点窗口，约0.138 mm绳长
 #define MOVE_RELAX_TOL_COUNTS 5      // 起步放绳到位窗口
 #define MOVE_TENSION_TOL_COUNTS 10   // Load不足时，允许继续下一张紧小步的位置窗口
-#define FWD_KIN_TOL_MM 2.0f           // MOVE 最终段正解校验容差（张紧后落点允许偏差 ≤2mm）
+#define FWD_KIN_TOL_MM 2.0f           // MOVE 张紧后落点允许偏差 ≤2mm
+// 正解允许的共模绳长偏差：四路同向的"编码器绳长 vs 真实跨距"差（绳伸长、机架与绳轮
+// 受力形变）无法由几何算出，只要求各轴之间一致。超过此值说明读数整体异常。
+#define FWD_KIN_COMMON_MODE_MM 4.0f
+
+// ===== 弹性柔度补偿 =====
+// 实测编码器换算绳长比几何跨距短，差值随 Load 单调增长（绳伸长 + 结构形变）。
+// 一阶近似：len += c · (Load − Load_ZERO)，每路一个系数。0 = 关闭（默认）。
+// c 的标定方法见 docs/motion_error_hardening.md 第 3.14 节。
+#define SERVO_COMPLIANCE_ENABLE 0
+static constexpr float SERVO_COMPLIANCE_MM_PER_LOAD[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#define SERVO_COMPLIANCE_MAX_MM 8.0f  // 单路补偿限幅，防止标定错误把坐标带偏
 #define JOG_MAX_DELTA_COUNTS 2048     // JOG/PAIR 单次 |delta| 上限（半圈，强制小步）
+
+// ===== 反馈丢包与运动超时解耦 =====
+// 丢包的拍不推进运动预算（等价于把截止时间整体后移），避免总线抖动被记成 TIMEOUT。
+// 只有连续丢失超过 MOVE_FEEDBACK_LOST_MS 才按通信故障中止，报 EVT,MOVE,NO_FEEDBACK。
+#define MOVE_FEEDBACK_LOST_MS 1000    // 连续无完整四路反馈的看门狗时长
+// 停稳/过载累计允许的连续丢包拍数：短时丢包只暂停计时，超过则清零重来（数据未知太久）。
+#define MOVE_SETTLE_GAP_TICKS 2
+
+// ===== 多圈模式检测重试 =====
+// 上电瞬间读回失败不应让 MOVE/ZERO 永久不可用；仅在掩码不全时按间隔重试。
+#define SERVO_MULTITURN_RETRY_MS 2000
+#define SERVO_MULTITURN_RETRY_MAX 5
+
 // ===== 舵机本体保护/速度 =====
 // 按物理速度上限和当前相位单位推导，避免速度寄存器与段时长预算不匹配。
 static constexpr uint16_t MOVE_SPEED_REG_MAX =
     (uint16_t)(CALIB_MAX_COUNTS_PER_S / SERVO_COUNTS_PER_SPEED_UNIT + 0.5f); // 2007
 #define MOVE_SPEED_REG_MIN 1
-#define SERVO_STALL_LOAD_PCT 80       // [标定回填] PAIR/JOG 堵转阈值（P3.5 空载基线后回填）
+#define SERVO_STALL_LOAD_PCT 80       // [标定回填] PAIR/JOG 堵转阈值（按空载/带载基线回填）
 #define SERVO_STALL_TICKS 3           // 连续超载拍数 → EVT,STALL,<id>
+// acc=0 是瞬时启动，起步电流尖峰不应算堵转；堵转必须是"有输出且几乎没有位移"。
+#define SERVO_STALL_ARM_MS 150        // 点动开始后忽略堵转判定的时间
+#define SERVO_STALL_MOVE_TOL_COUNTS 3 // 判定"没有位移"的单拍位移上限
 
 // ===== MOVE 张力辅助（起步放绳 → 移动 → 到位张紧）=====
 // load 为驱动输出 PWM 占空比的幅值，单位0.1%；不等于实际绳张力或扭矩。
@@ -115,11 +143,24 @@ static constexpr uint16_t MOVE_SPEED_REG_MAX =
 #define MOVE_LOAD_SETTLE_MS 100      // 四路低速且位置稳定后等待此时长；张紧允许未到目标的moving标志
 #define MOVE_STILL_SPEED_REG 50     // 停稳允许的速度反馈幅值；仍需连续位置稳定，不能单凭低速判断
 #define MOVE_STILL_TOL_COUNTS 2     // 停稳等待期间相对首次静止位置允许的漂移
-#define MOVE_LOAD_OVERLOAD  120       // 正式移动终点停稳后，检查静态Load是否持续超限
-#define MOVE_OVERLOAD_TICKS 3         // 停稳后同一路连续3次有效反馈超限才中止
-#define MOVE_LOAD_TENSION    50       // 张紧停稳后达到此值即不再追加目标，不要求位置误差归零
+#define MOVE_LOAD_OVERLOAD  120       // 未到位时的高负载阈值（位置仍在收敛才算受阻）
+#define MOVE_LOAD_HARD_ABORT 200      // 已到位后的静态高负载上限；只有达到此值才判过载
+#define MOVE_OVERLOAD_TICKS 3         // 同一路连续3次有效反馈超限才中止
+#define MOVE_LOAD_TENSION    70       // 张紧停稳后达到此值即不再追加目标，不要求位置误差归零
 #define MOVE_TENSION_COUNTS  20       // 张紧单步步长；Load不足且误差在张紧窗口内才追加
 #define MOVE_TENSION_MAX_COUNTS 350   // 单路张紧目标最大累计行程（约4.83 mm）；到上限仍未达Load则CHECK_FAIL
+
+// ===== 落点纠正 =====
+// 张紧会继续收绳并可能带走平台；落点超差时用原几何目标再走一轮（不再叠加张紧），
+// 仍超差才判失败，避免把"张紧位移"误报成一次失败的 MOVE。
+#define MOVE_LANDING_RETRY_ENABLE 1
+#define MOVE_LANDING_RETRY_MM 12.0f   // 残差超过此值不做纠正，直接判失败（更可能是模型/参考问题）
+
+// ===== 上电预设 ZERO 一致性检查 =====
+// 多圈圈数掉电不保存；上电首帧反馈若与预设计数相差超过窗口，说明平台不在参考姿态。
+// 0=关闭，1=只告警（EVT,ZERO,PRESET_MISMATCH），2=作废预设并要求手动 ZERO。
+#define ZERO_PRESET_VERIFY_MODE 1
+#define ZERO_PRESET_VERIFY_COUNTS 2048 // 半圈；正常上电应远小于此值
 
 // ===== START 停稳后自动补紧 =====
 #define LOAD_HOLD_ENABLE 1           // START/成功MOVE后启用；STOP、离开START或补紧失败时关闭

@@ -1,5 +1,5 @@
-// test_kinematics.cpp — kinematics.h 对齐 Python 金样（dev_plan P1）
-// 金样来源：D:/lab project/lab-ren/endo-holder/kinematics/ideal_cable_model/验证结果.json
+// test_kinematics.cpp — kinematics.h 对齐 Python 金样
+// 金样来源：reference/kinematics/ideal_cable_model/验证结果.json
 // 容差：1e-4 mm / 1e-4°（float32 相对精度 ~1e-7，1e-4 足够富余）
 // 运行：pio test -e native
 
@@ -141,6 +141,39 @@ void test_out_of_workspace_rejected() {
     TEST_ASSERT_EQUAL_FLOAT(-1, len[0]);
 }
 
+void test_forward_tolerant_accepts_common_mode_offset() {
+    float len[4];
+    TEST_ASSERT_TRUE(m.inverse(20.0f, 10.0f, len));
+    kin::Vec3 strict{};
+    // 四路整体短 2.3 mm（绳伸长/机架形变）：严格正解必须拒绝，带共模容差必须接受。
+    float common[4];
+    for (int i = 0; i < 4; ++i) common[i] = len[i] - 2.3f;
+    TEST_ASSERT_FALSE(m.forward(common, 2.0f, strict));
+    kin::Vec3 rec{};
+    TEST_ASSERT_TRUE(m.forwardTolerant(common, 2.0f, 4.0f, rec));
+    TEST_ASSERT_FLOAT_WITHIN(0.3f, 20.0f, rec.x);
+    TEST_ASSERT_FLOAT_WITHIN(0.3f, 10.0f, rec.y);
+    // 修正后的 z 应回到球面，而不是被共模偏移抬高。
+    TEST_ASSERT_FLOAT_WITHIN(0.3f, std::sqrt(144.0f * 144.0f - rec.x * rec.x - rec.y * rec.y), rec.z);
+    // 共模超过容差 → 拒绝
+    float huge[4];
+    for (int i = 0; i < 4; ++i) huge[i] = len[i] - 6.0f;
+    TEST_ASSERT_FALSE(m.forwardTolerant(huge, 2.0f, 4.0f, rec));
+}
+
+void test_forward_tolerant_still_rejects_single_axis_error() {
+    float len[4];
+    TEST_ASSERT_TRUE(m.inverse(20.0f, 10.0f, len));
+    // 只有一路异常（断线/方向符号错）：共模容差救不了，必须拒绝。
+    float one[4] = {len[0], len[1], len[2], len[3]};
+    one[2] += 6.0f;
+    kin::Vec3 rec{};
+    TEST_ASSERT_FALSE(m.forwardTolerant(one, 2.0f, 4.0f, rec));
+    // 与日志同型：四路同向 −2.3 但有 0.5 mm 的轴间散布 → 仍在轴容差内接受
+    float spread[4] = {len[0] - 2.3f, len[1] - 1.8f, len[2] - 2.3f, len[3] - 2.8f};
+    TEST_ASSERT_TRUE(m.forwardTolerant(spread, 2.0f, 4.0f, rec));
+}
+
 void test_invalid_lengths_rejected() {
     kin::Vec3 out;
     const float bad1[4] = {0, 1, 2, 3};
@@ -172,6 +205,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_forward_roundtrip);
     RUN_TEST(test_random_geometry_consistency);
     RUN_TEST(test_out_of_workspace_rejected);
+    RUN_TEST(test_forward_tolerant_accepts_common_mode_offset);
+    RUN_TEST(test_forward_tolerant_still_rejects_single_axis_error);
     RUN_TEST(test_invalid_lengths_rejected);
     return UNITY_END();
 }

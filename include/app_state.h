@@ -1,5 +1,5 @@
 #pragma once
-// app_state.h — 跨核共享状态与队列消息结构（dev_plan P5）
+// app_state.h — 跨核共享状态与队列消息结构
 // 枚举定义在纯头文件 app_types.h（协议解析核心进 native 单测需要，见 protocol_core）。
 // 职责边界：Core0=USB 唯一写者、自服务 HELP/FEED/STOP 步进侧；
 //           Core1=Serial1/FTServo 唯一拥有者，执行 PING/ZERO/JOG/PAIR/TORQUE/MOVE/STOP 舵机侧/DIAG_COLLECT。
@@ -8,7 +8,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/portmacro.h>
 #include "app_types.h"
-#include "project_config.h"
 #include "protocol_core.h"
 
 // Core0→Core1 命令（cmdQueue 载荷）——与解析核心共用同一结构定义（消除双定义漂移风险）
@@ -28,11 +27,10 @@ struct SharedState {
         : mode(Mode::STANDBY), zeroed(false), fbValid(false),
           feedbackStale(true), multiTurnMask(0),
           x(0.0f), y(0.0f), z(0.0f),
-          feedPos(0), feedRunning(false),
-          busErrors(0), badReads(0), eventDropped(0) {
+          busErrors(0), eventDropped(0) {
         mux = portMUX_INITIALIZER_UNLOCKED;
         for (int i = 0; i < 4; ++i) {
-            zeroRef[i] = 0; zeroLen[i] = 0.0f;
+            zeroRef[i] = 0; zeroLen[i] = 0.0f; zeroLoad[i] = 0;
             pos[i] = 0; load[i] = 0; voltage[i] = 0; temp[i] = 0;
         }
     }
@@ -45,15 +43,11 @@ struct SharedState {
     LoadHoldState holdState = LoadHoldState::OFF; // Core1采集DIAG时保存补紧状态
     float x, y, z;          // 正解位姿（z 为球面高度）
 
-    // 进给轴（Core0/Stepper 直接维护）
-    int32_t feedPos;
-    bool feedRunning;
-
     // 舵机侧（Core1 维护）
     int32_t zeroRef[4];     // ZERO 参考原始计数
     float  zeroLen[4];      // ZERO 参考绳长（inverse(夹具姿态)）
+    int32_t zeroLoad[4];    // ZERO 时的 Load，作为弹性补偿的基准点
     int32_t busErrors;      // 总线错误累计
-    int32_t badReads;       // 坏读累计（|Δ|>2048 丢弃）
     int32_t pos[4];         // 多圈绝对计数
     int32_t load[4];
     uint16_t voltage[4];
@@ -62,5 +56,3 @@ struct SharedState {
 
     portMUX_TYPE mux;
 };
-
-extern SharedState gState;

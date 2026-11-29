@@ -68,12 +68,24 @@ void test_moving_or_missing_feedback_cannot_trigger_tightening() {
             (int)hold.update(start, low, speed, flags, 0x0F, t, SERVO_CABLE_LENGTH_SIGN));
     }
     settle(hold, start, loaded, 220);
-    tick(hold, start, low, 380);
-    tick(hold, start, low, 400);
+    tick(hold, start, low, 380); // 低载样本 1/3
+    tick(hold, start, low, 400); // 2/3
+    // 单拍丢包只暂停：已确认的低载样本保留，恢复后立即凑满连续 3 次。
     TEST_ASSERT_EQUAL_INT((int)HoldResult::NONE, (int)tick(hold, start, low, 420, 0x07));
-    for (uint32_t t = 440; t <= 560; t += 20)
-        TEST_ASSERT_EQUAL_INT((int)HoldResult::NONE, (int)tick(hold, start, low, t));
-    TEST_ASSERT_EQUAL_INT((int)HoldResult::TARGET_CHANGED, (int)tick(hold, start, low, 580));
+    TEST_ASSERT_EQUAL_INT((int)HoldResult::TARGET_CHANGED, (int)tick(hold, start, low, 440));
+}
+
+void test_long_missing_feedback_restarts_low_load_count() {
+    moveaux::LoadHold hold;
+    hold.arm(start);
+    settle(hold, start, loaded, 0);
+    tick(hold, start, low, 160); // 1/3
+    tick(hold, start, low, 180); // 2/3
+    uint32_t now = 200;
+    for (int k = 0; k < MOVE_SETTLE_GAP_TICKS + 1; ++k, now += 20)
+        TEST_ASSERT_EQUAL_INT((int)HoldResult::NONE, (int)tick(hold, start, low, now, 0x07));
+    // 数据未知太久：静止与低载证据都作废，恢复后必须重新攒满 100 ms + 连续 3 次低载。
+    TEST_ASSERT_EQUAL_INT((int)HoldResult::TARGET_CHANGED, (int)settle(hold, start, low, now));
 }
 
 void test_restoration_requires_50_and_preserves_preloaded_goals() {
@@ -190,6 +202,7 @@ int main(int, char**) {
     RUN_TEST(test_load_30_does_not_trigger_but_three_settled_samples_below_30_do);
     RUN_TEST(test_low_samples_from_different_axes_do_not_accumulate);
     RUN_TEST(test_moving_or_missing_feedback_cannot_trigger_tightening);
+    RUN_TEST(test_long_missing_feedback_restarts_low_load_count);
     RUN_TEST(test_restoration_requires_50_and_preserves_preloaded_goals);
     RUN_TEST(test_missing_feedback_during_adjustment_times_out_and_disarms);
     RUN_TEST(test_budget_is_shared_across_repeated_restorations);

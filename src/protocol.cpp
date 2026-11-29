@@ -1,4 +1,4 @@
-// protocol.cpp — 行协议回复格式化（Core0/USB 侧，dev_plan P5）
+// protocol.cpp — 行协议回复格式化（Core0/USB 侧）
 // 解析核心已抽至 src/protocol_core.cpp（纯 C++，可进 native 单测）。
 // 注：STOP 返回 QUEUE；Core0 在入队前需先调 Stepper::stop() 停步进（Core1 侧刹停舵机在途运动）。
 
@@ -8,26 +8,17 @@
 
 namespace proto {
 
-const char* eventName(Event e) {
-    switch (e) {
-    case Event::MOVE_DONE:          return "MOVE,DONE";
-    case Event::MOVE_TIMEOUT:       return "MOVE,TIMEOUT";
-    case Event::MOVE_OVERLOAD:      return "MOVE,OVERLOAD";
-    case Event::MOVE_CHECK_FAIL:    return "MOVE,CHECK_FAIL";
-    case Event::MOVE_RANGE:         return "MOVE,OUT_OF_RANGE";
-    case Event::HOLD_STARTED:       return "HOLD,STARTED";
-    case Event::HOLD_DONE:          return "HOLD,DONE";
-    case Event::HOLD_TIMEOUT:       return "HOLD,TIMEOUT";
-    case Event::HOLD_LIMIT:         return "HOLD,LIMIT";
-    case Event::HOLD_OVERLOAD:      return "HOLD,OVERLOAD";
-    case Event::STALL:              return "STALL";
-    case Event::MODE_DEBUG_READY:   return "MODE,DEBUG_READY";
-    case Event::MODE_STANDBY_READY: return "MODE,STANDBY_READY";
-    case Event::ZERO_DONE:          return "ZERO,DONE";
-    case Event::DIAG_READY:         return "DIAG,READY";
-    case Event::JOG_NO_FB:          return "JOG,NO_FEEDBACK";
-    case Event::MODE_READY:         return "MODE,READY";
-    default:                        return "?";
+const char* moveRejectName(MoveRejectReason reason) {
+    switch (reason) {
+    case MoveRejectReason::MODE:          return "MODE";
+    case MoveRejectReason::BUSY:          return "BUSY";
+    case MoveRejectReason::NOT_ZEROED:    return "NOT_ZEROED";
+    case MoveRejectReason::NO_MULTITURN:  return "NO_MULTITURN";
+    case MoveRejectReason::NO_FEEDBACK:   return "NO_FEEDBACK";
+    case MoveRejectReason::GEOMETRY:      return "OUT_OF_GEOM";
+    case MoveRejectReason::RANGE:         return "OUT_OF_RANGE";
+    case MoveRejectReason::RELAX_LIMIT:   return "RELAX_LIMIT";
+    default:                              return "UNKNOWN";
     }
 }
 
@@ -47,6 +38,16 @@ size_t eventLine(char* out, size_t cap, const EventMsg& e) {
         return std::snprintf(out, cap, "EVT,MOVE,OVERLOAD,id=%ld,load=%ld", (long)e.a, (long)e.pos);
     case Event::MOVE_CHECK_FAIL:
         return std::snprintf(out, cap, "EVT,MOVE,CHECK_FAIL");
+    case Event::MOVE_NO_FEEDBACK:
+        return std::snprintf(out, cap, "EVT,MOVE,NO_FEEDBACK");
+    case Event::MOVE_LANDING_FAIL:
+        // a/pos 为 dx/dy，单位 0.01 mm
+        return std::snprintf(out, cap, "EVT,MOVE,LANDING_FAIL,dx=%ld,dy=%ld",
+                             (long)e.a, (long)e.pos);
+    case Event::MOVE_FK_FAIL:
+        // a/pos 为原始正解 x/y（0.01 mm），四路残差见随后的 FK 行
+        return std::snprintf(out, cap, "EVT,MOVE,FK_FAIL,x=%ld,y=%ld",
+                             (long)e.a, (long)e.pos);
     case Event::MOVE_RANGE:
         return std::snprintf(out, cap, "%s", workspace::MOVE_RANGE_ERROR);
     case Event::HOLD_STARTED:

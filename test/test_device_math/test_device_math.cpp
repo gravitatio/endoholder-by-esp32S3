@@ -101,6 +101,24 @@ void test_configured_count_increase_shortens_cable_on_all_axes(void) {
     }
 }
 
+// 弹性补偿：负载高于 ZERO 基准时真实跨距变长；低于基准时变短；限幅防止标定错误。
+void test_compliance_compensates_length_by_load_difference(void) {
+    const int8_t sign = SERVO_CABLE_LENGTH_SIGN[0];
+    const float base = dmath::cableLengthFromPosition(1000, 900, 77.0f, sign);
+    // 关闭（c=0）时必须与未补偿版本完全一致
+    TEST_ASSERT_EQUAL_FLOAT(base,
+        dmath::cableLengthFromPosition(1000, 900, 77.0f, sign, 200, 40, 0.0f));
+    // 负载高出基准 160 counts，c=0.02 mm/count → 绳长补 +3.2 mm
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, base + 3.2f,
+        dmath::cableLengthFromPosition(1000, 900, 77.0f, sign, 200, 40, 0.02f));
+    // 负载低于基准 → 向负方向补偿
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, base - 1.6f,
+        dmath::cableLengthFromPosition(1000, 900, 77.0f, sign, 0, 80, 0.02f));
+    // 限幅：远超 SERVO_COMPLIANCE_MAX_MM 的标定值不会把坐标带偏
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, base + SERVO_COMPLIANCE_MAX_MM,
+        dmath::cableLengthFromPosition(1000, 900, 77.0f, sign, 1023, 0, 0.5f));
+}
+
 // ST3032 相位 0x7D：BIT2=1，每个速度单位为 0.0146 rpm。
 // 用协议单位独立还原物理速度，防止寄存器值与预算的 counts/s 相差约 50 倍。
 static float countsPerSecond(uint16_t reg) {
@@ -112,7 +130,7 @@ void test_jog_speed_matches_physical_budget(void) {
 }
 
 void test_hold_speed_matches_physical_budget(void) {
-    TEST_ASSERT_FLOAT_WITHIN(0.5f, 1500.0f, countsPerSecond(SERVO_MOVE_SPEED));
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 1500.0f, countsPerSecond(SERVO_HOLD_SPEED));
 }
 
 void test_move_speed_limit_matches_physical_budget(void) {
@@ -142,15 +160,15 @@ void test_move_plan_uses_full_distance_once(void) {
     const int32_t goal[4] = {1600, -700, 200, -500};
     const moveplan::ApproachPlan plan = moveplan::makeApproachPlan(current, goal);
 
-    TEST_ASSERT_EQUAL_INT32(1600, plan.distance[0]);
-    TEST_ASSERT_EQUAL_INT32(800, plan.distance[1]);
-    TEST_ASSERT_EQUAL_INT32(400, plan.distance[2]);
-    TEST_ASSERT_EQUAL_INT32(800, plan.distance[3]);
     TEST_ASSERT_EQUAL_UINT32(1000, plan.durationMs);
     TEST_ASSERT_FLOAT_WITHIN(0.5f, 1600.0f,
         countsPerSecond(plan.speed[0]));
     TEST_ASSERT_FLOAT_WITHIN(0.5f, 800.0f,
         countsPerSecond(plan.speed[1]));
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 400.0f,
+        countsPerSecond(plan.speed[2]));
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 800.0f,
+        countsPerSecond(plan.speed[3]));
 }
 
 void test_move_plan_zero_distance_keeps_safe_minimum_speed(void) {
@@ -181,6 +199,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_cable_delta_uses_length_sign_for_both_winding_directions);
     RUN_TEST(test_cable_length_roundtrip_preserves_reference_and_axis_sign);
     RUN_TEST(test_configured_count_increase_shortens_cable_on_all_axes);
+    RUN_TEST(test_compliance_compensates_length_by_load_difference);
     RUN_TEST(test_jog_speed_matches_physical_budget);
     RUN_TEST(test_hold_speed_matches_physical_budget);
     RUN_TEST(test_move_speed_limit_matches_physical_budget);

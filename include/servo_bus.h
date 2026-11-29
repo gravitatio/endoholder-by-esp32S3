@@ -26,8 +26,6 @@ public:
     bool setTorque(uint8_t id, bool on);
     bool setTorqueAll(bool on);
 
-    int readPos(uint8_t id);      // 单路读位置（多圈有符号）；失败返回 -1
-    int readLoad(uint8_t id);     // 单路读负载（0..1023）；失败返回 -1
     int readVoltage(uint8_t id);  // 失败返回 -1
     int readTemp(uint8_t id);     // 失败返回 -1
 
@@ -40,6 +38,9 @@ public:
     // 多圈模式状态（0x0F = 四路全部启用）
     bool multiTurnOk() const { return multiTurnMask_ == 0x0F; }
     uint8_t multiTurnMask() const { return multiTurnMask_; }
+    // 上电瞬间读回失败时重试：只补未启用的通道（已启用通道不重复写 EPROM）。
+    // 返回 true 表示本次有新通道恢复。
+    bool retryMultiTurn();
     // 上电（init 时）位置快照：未 ZERO 时 JOG/PAIR 软限位的参考
     int32_t posAtInit(int i) const { return bootPos_[i]; }
 
@@ -50,7 +51,6 @@ public:
 
     // 诊断计数
     uint32_t busErrors() const { return busErrors_; }
-    uint32_t badReads()  const { return badReads_; }
 
     int16_t pos[4];   // 多圈绝对位置（已解码）
     int16_t load[4];
@@ -68,7 +68,6 @@ private:
     bool     haveEver_[4]  = {false, false, false, false};
     uint8_t  failTicks_    = 0;
     uint32_t busErrors_    = 0;
-    uint32_t badReads_     = 0;
     uint8_t  multiTurnMask_ = 0;
     int32_t  bootPos_[4]   = {0, 0, 0, 0};
 };

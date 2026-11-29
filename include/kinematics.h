@@ -72,13 +72,12 @@ public:
         return true;
     }
 
-    // 正运动学：四绳长 → (x,y,z)；不相容/非正/非有限 → false
-    bool forward(const float len[4], float tolerance_mm, Vec3& out) const {
+    // 正解求解：四路绳长 → (x,y,z)，不做模型自洽校验。非正/非有限 → false
+    bool solve(const float len[4], Vec3& out) const {
         if (!(std::isfinite(len[0]) && len[0] > 0.0f &&
               std::isfinite(len[1]) && len[1] > 0.0f &&
               std::isfinite(len[2]) && len[2] > 0.0f &&
               std::isfinite(len[3]) && len[3] > 0.0f)) return false;
-        if (!(std::isfinite(tolerance_mm) && tolerance_mm > 0.0f)) return false;
         const float s0 = len[0] * len[0], s1 = len[1] * len[1];
         const float s2 = len[2] * len[2], s3 = len[3] * len[3];
         const float k = this->k();
@@ -86,18 +85,60 @@ public:
         const float y = (s3 - s1) / (4.0f * k);
         const float S = L_ * L_ + h_ * h_ + R_ * R_ + r_ * r_ - R_ * r_;
         const float z = (S - (s0 + s1 + s2 + s3) / 4.0f) / (2.0f * h_ + R_ * r_ / L_);
-        Vec3 expected;
         if (z <= 0.0f) return false;
-        if (!center(x, y, expected)) return false;
-        if (std::fabs(z - expected.z) > tolerance_mm) return false;
-        float fitted[4];
-        if (!inverse(x, y, fitted)) return false;
-        for (int i = 0; i < 4; ++i) {
-            if (std::fabs(len[i] - fitted[i]) > tolerance_mm) return false;
-        }
         out.x = x;
         out.y = y;
         out.z = z;
+        return true;
+    }
+
+    // 严格正解：要求绳长与理想模型自洽（容差 tolerance_mm）。
+    // 不相容/非正/非有限 → false；输出参数保持调用前值不变。
+    bool forward(const float len[4], float tolerance_mm, Vec3& out) const {
+        if (!(std::isfinite(tolerance_mm) && tolerance_mm > 0.0f)) return false;
+        Vec3 v;
+        if (!solve(len, v)) return false;
+        Vec3 expected;
+        if (!center(v.x, v.y, expected)) return false;
+        if (std::fabs(v.z - expected.z) > tolerance_mm) return false;
+        float fitted[4];
+        if (!inverse(v.x, v.y, fitted)) return false;
+        for (int i = 0; i < 4; ++i) {
+            if (std::fabs(len[i] - fitted[i]) > tolerance_mm) return false;
+        }
+        out = v;
+        return true;
+    }
+
+    // 含共模容差的正解：允许四路绳长整体同向偏移。
+    // 绳在拉力下伸长、机架与绳轮受力形变都会让"编码器换算绳长"比真实跨距短，
+    // 这类偏差无法由几何计算得到，但它是四路同向的；真正需要拒绝的是各轴之间的不一致
+    // （某一路断线、丢包、方向配置错误）。做法是先求解，再逐轮扣掉残差的共模分量
+    // 并重新求解（共模偏移会让 x、y 产生二阶偏差），收敛后报告的是扣除弹性后的真实位姿。
+    bool forwardTolerant(const float len[4], float axisTolMm, float commonTolMm, Vec3& out) const {
+        if (!(std::isfinite(axisTolMm) && axisTolMm > 0.0f)) return false;
+        if (!(std::isfinite(commonTolMm) && commonTolMm >= 0.0f)) return false;
+        float corr[4] = {len[0], len[1], len[2], len[3]};
+        Vec3 v;
+        if (!solve(corr, v)) return false;
+        for (int iter = 0; iter < 3; ++iter) {
+            float fitted[4];
+            if (!inverse(v.x, v.y, fitted)) return false; // 同时完成 |x,y| ≤ rhoMax 校验
+            float mean = 0.0f;
+            for (int i = 0; i < 4; ++i) mean += corr[i] - fitted[i];
+            mean /= 4.0f;
+            if (std::fabs(mean) > commonTolMm) return false;
+            for (int i = 0; i < 4; ++i) {
+                if (std::fabs(corr[i] - fitted[i] - mean) > axisTolMm) return false;
+            }
+            if (std::fabs(mean) <= 1e-3f) { // 共模已扣净，剩下的只是数值噪声
+                out = v;
+                return true;
+            }
+            for (int i = 0; i < 4; ++i) corr[i] -= mean;
+            if (!solve(corr, v)) return false;
+        }
+        out = v;
         return true;
     }
 

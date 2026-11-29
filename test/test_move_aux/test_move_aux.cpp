@@ -88,6 +88,28 @@ void test_new_target_resets_overload_history(void) {
     TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
 }
 
+// 单拍丢包不应抹掉已经累计的超限证据，否则偶发丢包会让过载判定永远凑不满。
+void test_short_feedback_gap_keeps_overload_history(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t high[4] = {MOVE_LOAD_OVERLOAD, 0, 0, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0F));
+    TEST_ASSERT_EQUAL_INT(-1, guard.update(high, 0x0E)); // 本路丢包：只暂停计数
+    TEST_ASSERT_EQUAL_INT(0, guard.update(high, 0x0F));
+}
+
+// 到位后的高负载是保持张力：只有达到 MOVE_LOAD_HARD_ABORT 才算过载。
+void test_at_goal_axis_needs_hard_limit_before_overload(void) {
+    moveaux::OverloadGuard guard;
+    const int16_t soft[4] = {MOVE_LOAD_OVERLOAD, 0, 0, 0};
+    for (int tick = 0; tick < MOVE_OVERLOAD_TICKS + 2; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(soft, 0x0F, 0x01));
+    const int16_t hard[4] = {MOVE_LOAD_HARD_ABORT, 0, 0, 0};
+    for (int tick = 1; tick < MOVE_OVERLOAD_TICKS; ++tick)
+        TEST_ASSERT_EQUAL_INT(-1, guard.update(hard, 0x0F, 0x01));
+    TEST_ASSERT_EQUAL_INT(0, guard.update(hard, 0x0F, 0x01));
+}
+
 void test_release_all_axes_in_cable_length_direction(void) {
     moveaux::Adjustment aux;
     const int16_t pos[4] = {1000, -1000, 4090, -4090};
@@ -110,13 +132,16 @@ void test_release_waits_for_every_axis_and_keeps_original_goal(void) {
     moveaux::Adjustment aux;
     const int16_t start[4] = {0, 0, 0, 0};
     TEST_ASSERT_TRUE(aux.beginRelax(start, kLengthSign));
-    TEST_ASSERT_FALSE(aux.atGoal(start));
+    int32_t goal[4];
+    for (int i = 0; i < 4; ++i) goal[i] = aux.goal[i];
+    TEST_ASSERT_FALSE(moveaux::atGoal(start, goal, MovePhase::PRE_RELAXING));
     const int16_t partial[4] = {30, -30, 30, -24};
-    for (int tick = 0; tick < 5; ++tick) TEST_ASSERT_FALSE(aux.atGoal(partial));
+    for (int tick = 0; tick < 5; ++tick)
+        TEST_ASSERT_FALSE(moveaux::atGoal(partial, goal, MovePhase::PRE_RELAXING));
     const int16_t expected[4] = {30, -30, 30, -30};
     TEST_ASSERT_EQUAL_INT16_ARRAY(expected, aux.goal, 4);
     const int16_t reached[4] = {25, -35, 35, -25};
-    TEST_ASSERT_TRUE(aux.atGoal(reached));
+    TEST_ASSERT_TRUE(moveaux::atGoal(reached, goal, MovePhase::PRE_RELAXING));
 }
 
 void test_tension_starts_from_actual_position_and_retracts(void) {
@@ -294,16 +319,17 @@ void test_settle_requires_full_100_ms_with_repeated_fresh_samples(void) {
     TEST_ASSERT_TRUE(gate.update(pos, kStopped, kNotMoving, 0x0F, MOVE_LOAD_SETTLE_MS));
 }
 
-void test_approach_accepts_logged_endpoint_residual_within_five_counts(void) {
+void test_approach_accepts_endpoint_residual_within_configured_window(void) {
     const int16_t pos[4] = {753, 1381, 298, 3017};
     const int32_t goal[4] = {755, 1384, 299, 3019};
     TEST_ASSERT_TRUE(moveaux::atGoal(pos, goal, MovePhase::APPROACHING));
     TEST_ASSERT_TRUE(moveaux::atGoal(pos, goal, MovePhase::PRE_RELAXING));
     TEST_ASSERT_TRUE(moveaux::atGoal(pos, goal, MovePhase::TENSIONING));
-    const int16_t boundary[4] = {750, 1389, 299, 3019};
+    // 直接用配置值构造边界，避免阈值调整后测试与固件悄悄分叉。
+    const int16_t boundary[4] = {(int16_t)(goal[0] - MOVE_APPROACH_TOL_COUNTS), 1384, 299, 3019};
     TEST_ASSERT_TRUE(moveaux::atGoal(boundary, goal, MovePhase::APPROACHING));
-    const int16_t outsideBelow[4] = {749, 1384, 299, 3019};
-    const int16_t outsideAbove[4] = {755, 1390, 299, 3019};
+    const int16_t outsideBelow[4] = {(int16_t)(goal[0] - MOVE_APPROACH_TOL_COUNTS - 1), 1384, 299, 3019};
+    const int16_t outsideAbove[4] = {(int16_t)(goal[0] + MOVE_APPROACH_TOL_COUNTS + 1), 1384, 299, 3019};
     TEST_ASSERT_FALSE(moveaux::atGoal(outsideBelow, goal, MovePhase::APPROACHING));
     TEST_ASSERT_FALSE(moveaux::atGoal(outsideAbove, goal, MovePhase::APPROACHING));
 }
@@ -350,20 +376,34 @@ void test_approach_small_speed_cannot_mask_continued_position_drift(void) {
     }
 }
 
-void test_small_speed_still_requires_fresh_feedback_and_new_settle_after_target_change(void) {
+// 短时丢包只暂停计时：不清掉已攒下的确认时长，也不把丢包时间算成静止。
+void test_short_feedback_gap_pauses_settle_without_restarting(void) {
     moveaux::SettleGate gate;
     const int16_t pos[4] = {753, 1381, 298, 3017};
     const int16_t speed[4] = {50, -50, 0, 0};
     for (uint32_t now = 0; now <= 80; now += 20)
         TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F, now));
-    TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x07, 100));
-    for (uint32_t now = 120; now < 220; now += 20)
+    TEST_ASSERT_EQUAL_UINT32(80, gate.confirmedMs());
+    TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x07, 100)); // 丢一拍
+    TEST_ASSERT_EQUAL_UINT32(80, gate.confirmedMs());                  // 冻结，不清零
+    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, 120));  // 100 ms 有效样本
+    TEST_ASSERT_EQUAL_UINT32(100, gate.confirmedMs());
+}
+
+// 连续丢包超过允许拍数后必须重来（这段数据完全未知，不能沿用旧的静止证据）。
+void test_long_feedback_gap_restarts_full_settle_wait(void) {
+    moveaux::SettleGate gate;
+    const int16_t pos[4] = {753, 1381, 298, 3017};
+    const int16_t speed[4] = {50, -50, 0, 0};
+    for (uint32_t now = 0; now <= 80; now += 20)
         TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F, now));
-    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, 220));
-    gate.reset();
-    for (uint32_t now = 240; now < 340; now += 20)
+    uint32_t now = 100;
+    for (int tick = 0; tick < MOVE_SETTLE_GAP_TICKS + 1; ++tick, now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x07, now));
+    TEST_ASSERT_EQUAL_UINT32(0, gate.confirmedMs());
+    for (; now < 100 + (MOVE_SETTLE_GAP_TICKS + 1) * 20 + 100; now += 20)
         TEST_ASSERT_FALSE(gate.update(pos, speed, kNotMoving, 0x0F, now));
-    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, 340));
+    TEST_ASSERT_TRUE(gate.update(pos, speed, kNotMoving, 0x0F, now));
 }
 
 void test_settle_rejects_motion_from_either_speed_or_flag(void) {
@@ -386,17 +426,6 @@ void test_settle_drift_is_measured_from_anchor_not_previous_sample(void) {
         ++pos[0];
         TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
     }
-}
-
-void test_missing_feedback_restarts_full_settle_wait(void) {
-    moveaux::SettleGate gate;
-    const int16_t pos[4] = {1000, 1000, 1000, 1000};
-    for (uint32_t now = 0; now <= 80; now += 20)
-        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
-    TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0B, 100));
-    for (uint32_t now = 120; now < 220; now += 20)
-        TEST_ASSERT_FALSE(gate.update(pos, kStopped, kNotMoving, 0x0F, now));
-    TEST_ASSERT_TRUE(gate.update(pos, kStopped, kNotMoving, 0x0F, 220));
 }
 
 void test_feedback_gap_cannot_count_as_confirmed_stationary_time(void) {
@@ -467,10 +496,14 @@ void test_tension_settle_rejects_speed_drift_and_missing_feedback(void) {
     gate.reset();
     for (uint32_t now = 320; now <= 400; now += 20)
         TEST_ASSERT_FALSE(gate.update(pos, kStopped, moving, 0x0F, now, MovePhase::TENSIONING));
-    TEST_ASSERT_FALSE(gate.update(pos, kStopped, moving, 0x07, 420, MovePhase::TENSIONING));
-    for (uint32_t now = 440; now < 540; now += 20)
+    // 连续丢包超过允许拍数 → 清零重来，恢复后需重新攒满 100 ms。
+    uint32_t now = 420;
+    for (int tick = 0; tick < MOVE_SETTLE_GAP_TICKS + 1; ++tick, now += 20)
+        TEST_ASSERT_FALSE(gate.update(pos, kStopped, moving, 0x07, now, MovePhase::TENSIONING));
+    TEST_ASSERT_EQUAL_UINT32(0, gate.confirmedMs());
+    for (; now < 580; now += 20)
         TEST_ASSERT_FALSE(gate.update(pos, kStopped, moving, 0x0F, now, MovePhase::TENSIONING));
-    TEST_ASSERT_TRUE(gate.update(pos, kStopped, moving, 0x0F, 540, MovePhase::TENSIONING));
+    TEST_ASSERT_TRUE(gate.update(pos, kStopped, moving, 0x0F, now, MovePhase::TENSIONING));
 }
 
 void test_release_position_window_accepts_five_but_not_six_counts(void) {
@@ -490,14 +523,14 @@ int main(int argc, char** argv) {
     RUN_TEST(test_configured_tension_increases_raw_counts_on_all_axes);
     RUN_TEST(test_move_timeout_budget_is_doubled_as_a_whole);
     RUN_TEST(test_settle_requires_full_100_ms_with_repeated_fresh_samples);
-    RUN_TEST(test_approach_accepts_logged_endpoint_residual_within_five_counts);
+    RUN_TEST(test_approach_accepts_endpoint_residual_within_configured_window);
     RUN_TEST(test_move_settles_logged_small_speed_only_after_stable_window);
     RUN_TEST(test_approach_still_rejects_moving_flag_and_speed_above_limit);
     RUN_TEST(test_approach_small_speed_cannot_mask_continued_position_drift);
-    RUN_TEST(test_small_speed_still_requires_fresh_feedback_and_new_settle_after_target_change);
+    RUN_TEST(test_short_feedback_gap_pauses_settle_without_restarting);
+    RUN_TEST(test_long_feedback_gap_restarts_full_settle_wait);
     RUN_TEST(test_settle_rejects_motion_from_either_speed_or_flag);
     RUN_TEST(test_settle_drift_is_measured_from_anchor_not_previous_sample);
-    RUN_TEST(test_missing_feedback_restarts_full_settle_wait);
     RUN_TEST(test_feedback_gap_cannot_count_as_confirmed_stationary_time);
     RUN_TEST(test_new_target_resets_settle_timer_and_clock_wrap_is_supported);
     RUN_TEST(test_tension_ignores_high_load_until_feedback_is_settled);
@@ -509,6 +542,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_missing_feedback_cannot_reuse_stale_load);
     RUN_TEST(test_other_missing_axis_does_not_mask_fresh_axis_overload);
     RUN_TEST(test_new_target_resets_overload_history);
+    RUN_TEST(test_short_feedback_gap_keeps_overload_history);
+    RUN_TEST(test_at_goal_axis_needs_hard_limit_before_overload);
     RUN_TEST(test_release_all_axes_in_cable_length_direction);
     RUN_TEST(test_release_rejects_incomplete_travel_before_any_axis_moves);
     RUN_TEST(test_release_waits_for_every_axis_and_keeps_original_goal);

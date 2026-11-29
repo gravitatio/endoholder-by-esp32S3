@@ -52,7 +52,8 @@ public:
             reason_ = freshMask != 0x0F ? MoveWaitReason::FEEDBACK
                 : motionDetected(speed, moving, MovePhase::TENSIONING) ? MoveWaitReason::MOVING
                 : MoveWaitReason::SETTLING;
-            resetLow();
+            // 短时丢包只暂停：不清空已确认的低载样本，否则偶发丢包会让补紧永远凑不满。
+            if (!settled_.paused()) resetLow();
             overload_.reset();
             return HoldResult::NONE;
         }

@@ -46,16 +46,33 @@ inline bool motionDetected(const int16_t speed[4], const uint8_t moving[4],
 }
 
 // 静止必须由新鲜反馈确认；速度、移动标志或位置漂移任一不满足就重新等待。
+// 短时丢包只暂停计时（不承认该时段，也不作废已攒下的确认时长）；连续丢失超过
+// MOVE_SETTLE_GAP_TICKS 拍则清零重来，避免"数据未知太久"仍被当成静止。
 class SettleGate {
 public:
-    void reset() { waiting_ = false; }
+    void reset() { waiting_ = false; gapTicks_ = 0; lastNowMs_ = 0; }
 
     // 只报告最近有效样本已确认的静止时长，不把后续无反馈的时间计入。
     uint32_t confirmedMs() const { return waiting_ ? lastSampleMs_ - sinceMs_ : 0; }
 
+    // 当前是否只是"因短时丢包而暂停"（未作废已确认的静止时长）。
+    bool paused() const { return waiting_ && gapTicks_ > 0; }
+
     bool update(const int16_t pos[4], const int16_t speed[4], const uint8_t moving[4],
                 uint8_t freshMask, uint32_t nowMs, MovePhase phase = MovePhase::PRE_RELAXING) {
-        if (freshMask != 0x0F) { reset(); return false; }
+        if (freshMask != 0x0F) {
+            if (waiting_) {
+                if (++gapTicks_ > MOVE_SETTLE_GAP_TICKS) { reset(); return false; }
+                // 冻结：把整个已确认窗口后移，丢包期间不计入静止时长。
+                const uint32_t gap = nowMs - lastNowMs_;
+                sinceMs_ += gap;
+                lastSampleMs_ += gap;
+            }
+            lastNowMs_ = nowMs;
+            return false;
+        }
+        gapTicks_ = 0;
+        lastNowMs_ = nowMs;
         if (motionDetected(speed, moving, phase)) { reset(); return false; }
         bool restart = !waiting_ || (uint32_t)(nowMs - lastSampleMs_) > 2 * MOTION_TASK_PERIOD_MS;
         for (int i = 0; i < 4 && !restart; ++i) {
@@ -73,22 +90,38 @@ public:
 
 private:
     bool waiting_ = false;
-    uint32_t sinceMs_ = 0, lastSampleMs_ = 0;
+    uint32_t sinceMs_ = 0, lastSampleMs_ = 0, lastNowMs_ = 0;
+    uint8_t gapTicks_ = 0;
     int16_t anchor_[4] = {0, 0, 0, 0};
 };
 
+static_assert(MOVE_LOAD_HARD_ABORT > MOVE_LOAD_OVERLOAD,
+              "At-goal holding load must sit between the moving threshold and the hard abort");
+static_assert(MOVE_SETTLE_GAP_TICKS < FEEDBACK_STALE_TICKS,
+              "Settle gap tolerance must stay below the feedback-stale window");
+
 // 仅接收停稳后的Load样本；单次静态超限仍需连续采样确认。
+// 丢包拍不清零（短时丢失不抹掉已累计的证据），超过 MOVE_SETTLE_GAP_TICKS 才清零。
+// convergedMask 置位的通道已经在到位窗口内：此时的高负载是保持张力，只有达到
+// MOVE_LOAD_HARD_ABORT 才算过载；未到位的通道仍用 MOVE_LOAD_OVERLOAD。
 class OverloadGuard {
 public:
     void reset() {
-        for (int i = 0; i < 4; ++i) ticks_[i] = 0;
+        for (int i = 0; i < 4; ++i) { ticks_[i] = 0; gap_[i] = 0; }
     }
 
     // 返回连续超限的通道索引，-1 表示未触发。只累计本拍有效反馈。
-    int update(const int16_t load[4], uint8_t freshMask) {
+    int update(const int16_t load[4], uint8_t freshMask, uint8_t convergedMask = 0) {
         int overloaded = -1;
         for (int i = 0; i < 4; ++i) {
-            if (!(freshMask & (1u << i)) || load[i] < MOVE_LOAD_OVERLOAD) {
+            if (!(freshMask & (1u << i))) {
+                if (++gap_[i] > MOVE_SETTLE_GAP_TICKS) ticks_[i] = 0;
+                continue;
+            }
+            gap_[i] = 0;
+            const int16_t limit = (convergedMask & (1u << i)) ? MOVE_LOAD_HARD_ABORT
+                                                             : MOVE_LOAD_OVERLOAD;
+            if (load[i] < limit) {
                 ticks_[i] = 0;
                 continue;
             }
@@ -100,6 +133,7 @@ public:
 
 private:
     uint8_t ticks_[4] = {0, 0, 0, 0};
+    uint8_t gap_[4] = {0, 0, 0, 0};
 };
 
 class Adjustment {
@@ -113,12 +147,6 @@ public:
             if (candidate[i] != dmath::clampMultiTurn(candidate[i])) return false;
         }
         for (int i = 0; i < 4; ++i) goal[i] = (int16_t)candidate[i];
-        return true;
-    }
-
-    bool atGoal(const int16_t pos[4]) const {
-        for (int i = 0; i < 4; ++i)
-            if (!axisAtGoal(i, pos[i], MOVE_RELAX_TOL_COUNTS)) return false;
         return true;
     }
 

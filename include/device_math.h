@@ -44,6 +44,21 @@ inline float cableLengthFromPosition(int32_t position, int32_t referencePosition
     return referenceLength + lengthSign * (position - referencePosition) / K_COUNTS_PER_MM;
 }
 
+// 含弹性补偿的绳长换算：编码器换算值 + c·(load − loadRef)。
+// 绳在拉力下伸长、机架与绳轮受力形变时，真实跨距比编码器读数长，两者之差与 Load
+// 单调相关且无法由几何计算得到；一阶补偿即可把正解的自洽性拉回来。
+// compliance 为每路柔度（mm / load count），0 表示关闭；补偿量限幅避免标定错误。
+inline float cableLengthFromPosition(int32_t position, int32_t referencePosition,
+                                     float referenceLength, int8_t lengthSign,
+                                     int32_t load, int32_t referenceLoad, float compliance) {
+    float len = cableLengthFromPosition(position, referencePosition, referenceLength, lengthSign);
+    if (compliance == 0.0f) return len;
+    float corr = compliance * (float)(load - referenceLoad);
+    if (corr > SERVO_COMPLIANCE_MAX_MM) corr = SERVO_COMPLIANCE_MAX_MM;
+    if (corr < -SERVO_COMPLIANCE_MAX_MM) corr = -SERVO_COMPLIANCE_MAX_MM;
+    return len + corr;
+}
+
 // counts/s → 速度寄存器幅值（BIT15 保留为方向位）。
 // 当前相位 BIT3=1，0 表示最高速；小速度必须钳制到 1，避免舍入触发最高速。
 inline uint16_t speedRegFromCountsPerSecond(float countsPerS) {

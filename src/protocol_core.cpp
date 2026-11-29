@@ -20,11 +20,6 @@ static bool eqCI(const char* a, const char* b) {
     return *a == 0 && *b == 0;
 }
 
-static void upper(char* s) {
-    for (; *s; ++s)
-        if (*s >= 'a' && *s <= 'z') *s -= 32;
-}
-
 const char* modeName(Mode m) {
     switch (m) {
     case Mode::STANDBY: return "STANDBY";
@@ -100,8 +95,6 @@ ParseResult parseLine(const char* line, Mode current) {
         if (*p) { *p = 0; ++p; }
     }
     if (n == 0) { r.text = "ERR,EMPTY"; return r; }
-
-    upper(tok[0]);
 
     const char* merr = modeErr(current, tok[0]);
     if (merr) { r.text = merr; return r; }

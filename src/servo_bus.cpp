@@ -9,7 +9,7 @@
 namespace {
 constexpr uint8_t  kSyncReadBytes = SMS_STS_MOVING - SMS_STS_PRESENT_POSITION_L + 1; // 56..66，含移动标志
 constexpr uint8_t  kServoCount    = 4;
-constexpr uint32_t kSyncTimeOutMs = 10;
+constexpr uint32_t kSyncTimeOutMs = SERVO_SYNC_TIMEOUT_MS;
 constexpr uint8_t  kAllDecoded    = 0x0F;
 }
 
@@ -18,7 +18,7 @@ bool ServoBus::init() {
     Serial1.end();
     Serial1.begin(SERVO_UART_BAUD, SERIAL_8N1, SERVO_UART_RX_PIN, SERVO_UART_TX_PIN);
     bus_.pSerial   = &Serial1;
-    bus_.IOTimeOut = 10; // 字节间超时 ms
+    bus_.IOTimeOut = SERVO_IO_TIMEOUT_MS; // 字节间超时 ms
     bus_.syncReadBegin(kServoCount, kSyncReadBytes, kSyncTimeOutMs);
 
     for (int i = 0; i < kServoCount; ++i) {
@@ -32,7 +32,6 @@ bool ServoBus::init() {
     haveLastAll_ = false;
     failTicks_   = 0;
     busErrors_   = 0;
-    badReads_    = 0;
 
     int ok = 0;
     for (int i = 0; i < kServoCount; ++i)
@@ -80,6 +79,21 @@ bool ServoBus::multiTurnActiveOne(uint8_t id) {
            bus_.readWord(id, SMS_STS_MAX_ANGLE_LIMIT_L) == 0;
 }
 
+bool ServoBus::retryMultiTurn() {
+    if (multiTurnOk()) return false;
+    bool recovered = false;
+    for (int i = 0; i < kServoCount; ++i) {
+        if (multiTurnMask_ & (uint8_t)(1u << i)) continue;
+        const bool mt = SERVO_MULTI_TURN_ENABLE ? enableMultiTurnOne(SERVO_IDS[i])
+                                                : multiTurnActiveOne(SERVO_IDS[i]);
+        if (mt) {
+            multiTurnMask_ |= (uint8_t)(1u << i);
+            recovered = true;
+        }
+    }
+    return recovered;
+}
+
 bool ServoBus::ping(uint8_t id) {
     return bus_.Ping(id) == (int)id;
 }
@@ -93,17 +107,6 @@ bool ServoBus::setTorqueAll(bool on) {
     for (int i = 0; i < kServoCount; ++i)
         if (!setTorque(SERVO_IDS[i], on)) ok = false;
     return ok;
-}
-
-int ServoBus::readPos(uint8_t id) {
-    int p = bus_.ReadPos(id); // 库已按符号-幅值解码（bit15）
-    return p;
-}
-
-int ServoBus::readLoad(uint8_t id) {
-    int l = bus_.ReadLoad(id); // 失败 -1；bit10 方向位由库剥离（可负）
-    if (l < 0) return -1;
-    return l;
 }
 
 int ServoBus::readVoltage(uint8_t id) { return bus_.ReadVoltage(id); }
@@ -122,7 +125,6 @@ bool ServoBus::syncFeedback() {
         failTicks_ = 0;
     } else {
         ++busErrors_;
-        ++badReads_;
         if (failTicks_ < 0xFF) ++failTicks_;
     }
 
