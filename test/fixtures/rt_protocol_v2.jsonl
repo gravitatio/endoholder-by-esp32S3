@@ -1,0 +1,15 @@
+{"input":"INIT,1\n","expect":"ERR,1,INIT,UNKNOWN_COMMAND"}
+{"input":"TARGET,2,7,nan,0,0,250\n","expect":"ERR,2,TARGET,INVALID_NUMBER"}
+{"input":"TARGET,3,7,0,0,0,0\n","expect":"ERR,3,TARGET,INVALID_TTL"}
+{"input":"PARAM_SET,4,0,load_low=120,load_high=100\n","expect":"ERR,4,PARAM_SET,INVALID_CONFIG"}
+{"input":"PARAM_SET,5,0,mechanical_min=1/2/3/4\n","expect":"ERR,5,PARAM_SET,INVALID_CONFIG"}
+{"input":"TARGET,6,7,1e99,0,0,250\n","expect":"ERR,6,TARGET,INVALID_NUMBER"}
+{"input":"ZERO,7,\n","expect":"ERR,7,ZERO,PARSE"}
+{"input":"ZERO,4294967296\n","expect":"ERR,0,ZERO,INVALID_NUMBER"}
+{"name":"fragmented_crlf","chunks":["TAR","GET,8,7,0,","0,0,250\r","\n"],"initial":{"state":"RUN","session":7},"expect":"ACK,8,TARGET,RECEIVED"}
+{"name":"coalesced","input":"INIT,9\nMOVE,10\n","expect_lines":["ERR,9,INIT,UNKNOWN_COMMAND","ERR,10,MOVE,UNKNOWN_COMMAND"]}
+{"name":"discard_overflow_recover","input":"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\nINIT,11\n","expect_codes":["LINE_TOO_LONG","UNKNOWN_COMMAND"]}
+{"name":"out_of_order","initial":{"state":"RUN","session":7,"applied_seq":94},"input":"TARGET,93,7,0,0,0,250\n","invariants":{"applied_seq":94,"ttl_refreshed":false}}
+{"name":"late_after_stop","initial":{"state":"RUN","session":7},"input":"STOP,15\nTARGET,16,7,0,0,0,250\n","invariants":{"session":0,"target_applied":false}}
+{"name":"start_retry","initial":{"state":"IDLE","zero_valid":true,"feedback":"stationary"},"input":"START,17\nSTART,17\n","invariants":{"sessions_created":1,"calibrations_started":1}}
+{"name":"revision_race","initial":{"state":"IDLE","param_rev":0},"input":"PARAM_SET,18,0,vmax_xy=6\nPARAM_SET,19,0,vmax_xy=7\n","expect_lines":["ACK,18,PARAM_SET,APPLIED,rev=1","ERR,19,PARAM_SET,INVALID_CONFIG"]}

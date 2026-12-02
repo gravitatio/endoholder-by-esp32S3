@@ -6,3 +6,9 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+pytest-of-*/
+
+# tools/rt_gui（实时控制台）
+tools/rt_gui/.venv/
+tools/rt_gui/logs/
+tools/rt_gui/.pytest_cache/

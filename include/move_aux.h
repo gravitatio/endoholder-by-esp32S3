@@ -159,6 +159,17 @@ public:
         }
     }
 
+    // Shift the physical target while preserving cumulative tightening travel.
+    bool shiftGoal(const int16_t target[4]) {
+        for (int i = 0; i < 4; ++i)
+            if (target[i] != dmath::clampMultiTurn(target[i])) return false;
+        for (int i = 0; i < 4; ++i) {
+            base_[i] += (int32_t)target[i] - goal[i];
+            goal[i] = target[i];
+        }
+        return true;
+    }
+
     uint8_t limitMask() const { return limitMask_; }
 
     bool advanceTension(const int16_t pos[4], const int16_t load[4],

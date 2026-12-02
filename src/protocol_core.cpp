@@ -80,14 +80,18 @@ ParseResult parseLine(const char* line, Mode current) {
     ParseResult r{ParseOutcome::ERROR, CmdMsg{}, nullptr};
     r.cmd.type = Cmd::NONE;
 
-    char buf[64];
+    if (std::strlen(line) >= PROTOCOL_LINE_CAPACITY) {
+        r.text = "ERR,LINE_TOO_LONG";
+        return r;
+    }
+    char buf[PROTOCOL_LINE_CAPACITY];
     std::strncpy(buf, line, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = 0;
 
-    char* tok[4] = {nullptr, nullptr, nullptr, nullptr};
+    char* tok[5] = {};
     int n = 0;
     char* p = buf;
-    while (*p && n < 4) {
+    while (*p && n < 5) {
         while (*p == ' ') ++p;
         if (!*p) break;
         tok[n++] = p;
@@ -203,9 +207,9 @@ ParseResult parseLine(const char* line, Mode current) {
         return r;
     }
 
-    // ---- MOVE <x> <y> ----
+    // ---- MOVE <x> <y> <yaw_deg> ----
     if (eqCI(tok[0], "MOVE")) {
-        if (n < 3) { r.text = "ERR,MOVE,PARSE"; return r; }
+        if (n != 4) { r.text = "ERR,MOVE,PARSE"; return r; }
         char* end = nullptr;
         r.cmd.x = std::strtof(tok[1], &end);
         if (!end || *end != 0) { r.text = "ERR,MOVE,PARSE"; return r; }
@@ -215,6 +219,9 @@ ParseResult parseLine(const char* line, Mode current) {
             r.text = workspace::MOVE_RANGE_ERROR;
             return r; // 越界不入队，不触发起步放绳或打断后台补紧。
         }
+        r.cmd.yaw = std::strtof(tok[3], &end);
+        if (!end || *end != 0) { r.text = "ERR,MOVE,PARSE"; return r; }
+        if (!workspace::containsYaw(r.cmd.yaw)) { r.text = "ERR,MOVE,YAW_RANGE"; return r; }
         r.outcome = ParseOutcome::QUEUE;
         r.cmd.type = Cmd::MOVE;
         return r;

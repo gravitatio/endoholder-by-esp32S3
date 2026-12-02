@@ -140,6 +140,14 @@ void test_budget_is_shared_across_repeated_restorations() {
                              (int)tick(hold, pos, loaded, now + MOVE_LOAD_SETTLE_MS));
         now += MOVE_LOAD_SETTLE_MS + 60; // 大于反馈间隔，重新确认停稳。
     }
+    // A pose correction shifts the loaded goals, but must not replenish the
+    // exhausted tightening allowance.
+    for (int i = 0; i < 4; ++i) pos[i] += (i % 2 ? -100 : 100);
+    TEST_ASSERT_TRUE(hold.retarget(pos, now));
+    for (uint32_t t = 0; t < MOVE_LOAD_SETTLE_MS; t += 20) tick(hold, pos, loaded, now + t);
+    TEST_ASSERT_EQUAL_INT((int)HoldResult::RESTORED,
+                         (int)tick(hold, pos, loaded, now + MOVE_LOAD_SETTLE_MS));
+    now += MOVE_LOAD_SETTLE_MS + 60;
     TEST_ASSERT_EQUAL_INT((int)HoldResult::LIMIT, (int)settle(hold, pos, low, now));
     TEST_ASSERT_EQUAL_UINT8(0x0F, hold.limitMask());
     TEST_ASSERT_FALSE(hold.enabled());

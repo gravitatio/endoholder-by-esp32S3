@@ -21,6 +21,7 @@ public:
         enabled_ = LOAD_HOLD_ENABLE;
         stepIndex_ = 0;
         waitStartMs_ = 0;
+        timeoutMs_ = scaledTimeout(MOVE_AUX_TIMEOUT_MS);
         reason_ = MoveWaitReason::NONE;
         overloadedAxis_ = -1;
     }
@@ -30,6 +31,16 @@ public:
         overload_.reset();
         resetLow();
     }
+    bool retarget(const int16_t target[4], uint32_t nowMs,
+                  uint32_t timeoutMs = scaledTimeout(MOVE_AUX_TIMEOUT_MS)) {
+        if (!enabled_ || !adjustment_.shiftGoal(target)) return false;
+        adjusting_ = true;
+        waitStartMs_ = nowMs;
+        timeoutMs_ = timeoutMs;
+        ++stepIndex_;
+        settled_.reset(); overload_.reset(); resetLow();
+        return true;
+    }
     bool enabled() const { return enabled_; }
     bool adjusting() const { return adjusting_; }
     const int16_t* goal() const { return adjustment_.goal; }
@@ -37,7 +48,7 @@ public:
     int overloadedAxis() const { return overloadedAxis_; }
     uint32_t stepIndex() const { return stepIndex_; }
     uint32_t waitMs(uint32_t nowMs) const { return nowMs - waitStartMs_; }
-    uint32_t timeoutMs() const { return scaledTimeout(MOVE_AUX_TIMEOUT_MS); }
+    uint32_t timeoutMs() const { return timeoutMs_; }
     uint32_t settledMs() const { return settled_.confirmedMs(); }
     MoveWaitReason waitReason() const { return reason_; }
 
@@ -66,6 +77,8 @@ public:
                 return HoldResult::NONE;
             }
         }
+        // Corrective targets retain preload error. After settling, use Load here;
+        // the caller must verify the resulting pose before accepting RESTORED.
         if (!adjusting_) {
             bool lowConfirmed = false;
             for (int i = 0; i < 4; ++i) {
@@ -76,6 +89,7 @@ public:
             if (!lowConfirmed) { reason_ = MoveWaitReason::NONE; return HoldResult::NONE; }
             adjusting_ = true;
             waitStartMs_ = nowMs;
+            timeoutMs_ = scaledTimeout(MOVE_AUX_TIMEOUT_MS);
             resetLow();
         }
         int16_t previous[4];
@@ -97,6 +111,7 @@ public:
             if (previous[i] != adjustment_.goal[i]) {
                 ++stepIndex_;
                 waitStartMs_ = nowMs;
+                timeoutMs_ = scaledTimeout(MOVE_AUX_TIMEOUT_MS);
                 settled_.reset();
                 overload_.reset();
                 return HoldResult::TARGET_CHANGED;
@@ -114,6 +129,7 @@ private:
     bool enabled_ = false, adjusting_ = false;
     uint8_t lowTicks_[4] = {};
     uint32_t stepIndex_ = 0, waitStartMs_ = 0;
+    uint32_t timeoutMs_ = scaledTimeout(MOVE_AUX_TIMEOUT_MS);
     int overloadedAxis_ = -1;
     MoveWaitReason reason_ = MoveWaitReason::NONE;
     Adjustment adjustment_;

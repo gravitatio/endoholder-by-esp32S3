@@ -16,7 +16,8 @@ void test_preset_recovers_reference_pose_without_reading_current_position() {
     float len[4] = {};
     TEST_ASSERT_TRUE(zeroref::loadPreset(true, counts, 0.0f, 0.0f, model, ref, len));
     TEST_ASSERT_EQUAL_INT32_ARRAY(counts, ref, 4);
-    for (int i = 0; i < 4; ++i) TEST_ASSERT_FLOAT_WITHIN(0.0001f, 77.09526185f, len[i]);
+    const float expected=std::hypot(MODEL_R-MODEL_r,MODEL_L-MODEL_h);
+    for (int i = 0; i < 4; ++i) TEST_ASSERT_FLOAT_WITHIN(0.0001f, expected, len[i]);
     kin::Vec3 pose;
     TEST_ASSERT_TRUE(model.forward(len, 0.01f, pose));
     TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.0f, pose.x);

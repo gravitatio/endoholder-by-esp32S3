@@ -18,8 +18,10 @@ class CableSphereModel:
     def __post_init__(self):
         if not all(math.isfinite(v) for v in (self.R,self.r,self.h,self.L)):
             raise ValueError('All dimensions must be finite')
-        if not (0 < self.r < self.R < self.L and 0 < self.h < self.L):
-            raise ValueError('This model requires 0 < r < R < L and 0 < h < L')
+        if not (0 < self.r < self.R < self.L and self.h > 0 and self.h != self.L):
+            raise ValueError('This model requires 0 < r < R < L, h > 0 and h != L')
+        if not math.isfinite(self.k) or abs(self.k) <= 1e-6:
+            raise ValueError('Degenerate geometry: R-r*h/L is zero')
 
     @property
     def k(self):
@@ -27,13 +29,19 @@ class CableSphereModel:
 
     @property
     def theta_max(self):
-        """Geometric limit: ring projection, frame axis, and above-base clearance."""
+        """Projection, frame axis and same-side clearance from the anchor plane."""
         radius=math.hypot(self.L,self.r)
         delta=math.atan2(self.r,self.L)
         projection=math.asin(self.R/radius)-delta
         cone=math.atan2(self.R,self.h)
-        above=math.acos(self.h/radius)-delta
-        return min(projection,cone,above)
+        plane=math.pi/2
+        if self.L > self.h:
+            plane=math.acos(self.h/radius)-delta
+        elif self.h < radius:
+            # First crossing of L*cos(theta)+r*sin(theta)=h; never skip
+            # the forbidden interval to reach a disconnected valid region.
+            plane=delta-math.acos(self.h/radius)
+        return min(projection,cone,plane)
 
     @property
     def rho_max(self):
@@ -64,7 +72,7 @@ class CableSphereModel:
     def inverse(self,x,y):
         """Return four compatible taut geometric lengths for a target (x,y)."""
         x,y,z=self.center(x,y)
-        base=self.L*self.L+self.h*self.h+(self.R-self.r)**2-2*self.h*z
+        base=(self.L-self.h)**2+(self.R-self.r)**2+2*self.h*(x*x+y*y)/(self.L+z)
         gamma=2*self.R*self.r/(self.L*(self.L+z))
         sq=(base+gamma*x*x-2*self.k*x,
             base+gamma*y*y-2*self.k*y,

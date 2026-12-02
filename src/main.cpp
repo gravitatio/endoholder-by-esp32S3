@@ -18,6 +18,7 @@
 #include "protocol.h"
 #include "protocol_core.h"
 #include "kinematics.h"
+#include "kinematics_yaw.h"
 #include "zero_reference.h"
 #include "device_math.h"
 #include "move_plan.h"
@@ -37,11 +38,19 @@ static QueueHandle_t stepQueue;  // ISR→Core0：StepEventMsg
 struct MotionCtx {
     ServoBus bus;
     kin::Model model{MODEL_R, MODEL_r, MODEL_h, MODEL_L};
+    yawkin::Model yawModel{model, YAW_RADIUS_MM};
+    yawkin::Pose pose{}; // internal angle, relative to ZERO (degrees)
+    yawkin::Pose target{}, holdTarget{};
+    bool poseValid = false;
+    bool havePose = false;
+    bool starting = false;
+    float yawOrigin = 0;
+    uint32_t operationStartMs = 0;
+    uint8_t holdCorrections = 0;
     bool busActive = false;
 
     // MOVE 正式移动状态；起步放绳和终点张紧仍是独立阶段。
     volatile bool moveActive = false;
-    float moveReqX = 0, moveReqY = 0;
     int32_t moveGoalAbs[4]  = {0, 0, 0, 0};
     uint32_t moveDeadlineMs = 0;
     uint32_t moveWaitStartMs = 0;
@@ -51,7 +60,7 @@ struct MotionCtx {
     // 反馈看门狗：连续无完整四路反馈的起始时刻（0=当前完整）
     uint32_t moveFbLostSinceMs = 0;
     bool moveFbLost = false;
-    // 0=首次接近；1=张紧后落点纠正的那一轮（纠正轮不再叠加张紧）
+    // 有界的保预紧落点纠正次数；纠正后重新复核Load
     uint8_t approachPass = 0;
 
     // 张力辅助状态
@@ -60,7 +69,6 @@ struct MotionCtx {
     moveaux::OverloadGuard moveOverload;
     moveaux::SettleGate moveSettled;
     moveaux::LoadHold loadHold;
-    bool holdArmPending = false;
 
     // JOG/PAIR 监视
     volatile bool jogActive = false;
@@ -94,6 +102,8 @@ struct DiagReport {
     bool active = false;
     uint8_t nextLine = 0;
     Mode mode = Mode::STANDBY;
+    bool yawReady = false;
+    float yaw = 0, targetYaw = 0;
     bool zeroed = false;
     bool fbValid = false;
     bool feedbackStale = true;
@@ -116,6 +126,14 @@ static DiagReport gDiag;
 
 // 解析用模式：包含已入队但 Core1 尚未落定的模式切换（INIT\nZERO 连发不再被旧模式拒绝）
 static Mode parseMode = Mode::STANDBY;
+static uint32_t queuedModeSequence = 0;
+
+// An older mode reply must not replace a newer queued INIT/START/etc.
+static void refreshParseMode() {
+    portENTER_CRITICAL(&gState.mux);
+    if (gState.appliedModeSequence == queuedModeSequence) parseMode = gState.mode;
+    portEXIT_CRITICAL(&gState.mux);
+}
 
 // ---------- 工具 ----------
 static bool feedbackOk() {
@@ -177,12 +195,95 @@ static bool travelOk(int i, int32_t target) {
            target <= ref + SERVO_TRAVEL_LIMIT_COUNTS;
 }
 
+static void abortMove(Event reason = Event::MOVE_TIMEOUT, int overloadedAxis = -1);
+static void startApproachFromHere();
+
+static void invalidateYaw() {
+    portENTER_CRITICAL(&gState.mux);
+    gState.yawReady = false;
+    gState.startPending = false;
+    portEXIT_CRITICAL(&gState.mux);
+}
+
+static void cancelStart() {
+    if (gCtx.starting) {
+        gCtx.starting = false;
+        invalidateYaw();
+        sendEvent(Event::START_FAILED, (int32_t)StartFailure::ABORTED);
+    }
+}
+
+static bool poseClose(const yawkin::Pose& actual, const yawkin::Pose& target) {
+    return std::fabs(actual.x-target.x) <= FWD_KIN_TOL_MM &&
+           std::fabs(actual.y-target.y) <= FWD_KIN_TOL_MM &&
+           std::fabs(actual.yaw-target.yaw) <= YAW_DONE_TOL_DEG;
+}
+
+// Add geometric correction to the loaded target, preserving its tension bias.
+static bool correctedGoals(const yawkin::Pose& target, const int16_t active[4], int16_t out[4]) {
+    if (!gCtx.poseValid || std::hypot(target.x-gCtx.pose.x,target.y-gCtx.pose.y) > MOVE_LANDING_RETRY_MM ||
+        std::fabs(target.yaw-gCtx.pose.yaw) > YAW_CORRECTION_MAX_DEG) return false;
+    float want[4], actual[4];
+    if (!gCtx.yawModel.inverse(target,want) || !gCtx.yawModel.inverse(gCtx.pose,actual)) return false;
+    int32_t candidate[4];
+    for (int i=0;i<4;++i) {
+        candidate[i]=(int32_t)std::lround(active[i]+SERVO_CABLE_LENGTH_SIGN[i]*K_COUNTS_PER_MM*(want[i]-actual[i]));
+        if (candidate[i]!=dmath::clampMultiTurn(candidate[i])) return false;
+    }
+    for (int i=0;i<4;++i) out[i]=(int16_t)candidate[i];
+    return true;
+}
+
+static void beginStart() {
+    StartFailure reason = StartFailure::BUSY;
+    bool rejected = true;
+    if (gCtx.moveActive || gCtx.jogActive || gCtx.starting) {}
+    else if (!gCtx.model.valid()) reason=StartFailure::INVALID_GEOMETRY;
+    else if (!gState.zeroed) reason=StartFailure::NOT_ZEROED;
+    else if (!gCtx.busActive || !gCtx.bus.multiTurnOk()) reason=StartFailure::NO_MULTITURN;
+    else if (!gCtx.bus.syncFeedback()) reason=StartFailure::NO_FEEDBACK;
+    else rejected=false;
+    if (rejected) { sendEvent(Event::START_FAILED,(int32_t)reason); return; }
+    gCtx.loadHold.stop();
+    invalidateYaw();
+    holdServos();
+    if (!gCtx.bus.setTorqueAll(true)) {
+        sendEvent(Event::START_FAILED,(int32_t)StartFailure::WRITE_FAIL);
+        return;
+    }
+    setMode(Mode::START);
+    gCtx.starting=gCtx.moveActive=true;
+    gCtx.poseValid=false;
+    gCtx.operationStartMs=millis();
+    gCtx.moveFbLost=false;
+    gCtx.approachPass=0;
+    gCtx.movePhase=MovePhase::TENSIONING;
+    gCtx.moveWaitStep=MoveWaitStep::TENSION_SETTLING;
+    gCtx.moveWaitStepIndex=0;
+    gCtx.moveWaitReason=MoveWaitReason::SETTLING;
+    gCtx.moveAux.beginTension(gCtx.bus.pos);
+    gCtx.moveSettled.reset(); gCtx.moveOverload.reset();
+    gCtx.moveWaitStartMs=millis();
+    gCtx.moveDeadlineMs=millis()+moveaux::scaledTimeout(MOVE_AUX_TIMEOUT_MS);
+    portENTER_CRITICAL(&gState.mux);
+    gState.startPending=true;
+    portEXIT_CRITICAL(&gState.mux);
+}
+
 // ---------- Core1：命令执行 ----------
 static void handleCmd(const CmdMsg& cmd) {
     switch (cmd.type) {
     case Cmd::MODE_CHANGE: {
+        if (cmd.mode == Mode::START) {
+            beginStart();
+            portENTER_CRITICAL(&gState.mux);
+            gState.appliedModeSequence = cmd.modeSequence;
+            portEXIT_CRITICAL(&gState.mux);
+            break;
+        }
+        cancelStart();
+        invalidateYaw();
         gCtx.loadHold.stop();
-        gCtx.holdArmPending = false;
         gCtx.moveActive = false;
         gCtx.jogActive = false;
         // Core1 是 gState.mode 的唯一写者；模式副作用全部在此收口。
@@ -192,14 +293,6 @@ static void handleCmd(const CmdMsg& cmd) {
             gCtx.bus.setTorqueAll(false); // 五步流程：进 INIT 即松转矩
             setMode(Mode::INIT);
             sendEvent(Event::MODE_READY, (int32_t)Mode::INIT);
-        } else if (cmd.mode == Mode::START) {
-            // 关键修复：INIT 关过转矩，若直接 START 后 MOVE，舵机没有输出。
-            // 先把当前位置写成目标再上转矩，避免舵机冲向上一次的旧目标。
-            holdServos();
-            gCtx.bus.setTorqueAll(true);
-            setMode(Mode::START);
-            gCtx.holdArmPending = LOAD_HOLD_ENABLE;
-            sendEvent(Event::MODE_READY, (int32_t)Mode::START);
         } else if (cmd.mode == Mode::STANDBY) {
             bool recovered = false;
             if (!gCtx.busActive) {
@@ -227,6 +320,9 @@ static void handleCmd(const CmdMsg& cmd) {
             setMode(Mode::DEBUG);
             sendEvent(Event::MODE_DEBUG_READY);
         }
+        portENTER_CRITICAL(&gState.mux);
+        gState.appliedModeSequence = cmd.modeSequence;
+        portEXIT_CRITICAL(&gState.mux);
         break;
     }
     case Cmd::PING: {
@@ -237,6 +333,7 @@ static void handleCmd(const CmdMsg& cmd) {
         break;
     }
     case Cmd::ZERO: {
+        if (!gCtx.model.valid()) { sendEvent(Event::ZERO_DONE, -4); break; }
         // 多圈模式不可用时无法建立绝对参考（掉电后只有单圈值）
         if (!gCtx.bus.multiTurnOk()) { sendEvent(Event::ZERO_DONE, -3); break; }
         // 必须四路全部解码成功才建参考：丢包路的 pos 是陈旧值
@@ -245,16 +342,20 @@ static void handleCmd(const CmdMsg& cmd) {
             break;
         }
         float len[4];
-        bool ok = gCtx.model.inverse(cmd.x, cmd.y, len);
+        if (!gCtx.model.inverse(cmd.x, cmd.y, len)) { sendEvent(Event::ZERO_DONE,-1); break; }
+        invalidateYaw();
+        gCtx.pose = {cmd.x,cmd.y,0};
+        gCtx.havePose = false;
+        gCtx.poseValid = false;
         portENTER_CRITICAL(&gState.mux);
         for (int i = 0; i < 4; ++i) {
-            gState.zeroRef[i] = gCtx.bus.pos[i]; // 多圈绝对位置快照
-            gState.zeroLen[i] = ok ? len[i] : 0.0f;
-            gState.zeroLoad[i] = gCtx.bus.load[i]; // 弹性补偿的负载基准
+            gState.zeroRef[i] = gCtx.bus.pos[i];
+            gState.zeroLen[i] = len[i];
+            gState.zeroLoad[i] = gCtx.bus.load[i];
         }
-        gState.zeroed = ok;
+        gState.zeroed = true;
         portEXIT_CRITICAL(&gState.mux);
-        sendEvent(Event::ZERO_DONE, ok ? 0 : -1);
+        sendEvent(Event::ZERO_DONE, 0);
         break;
     }
     case Cmd::JOG:
@@ -310,6 +411,12 @@ static void handleCmd(const CmdMsg& cmd) {
         break;
     }
     case Cmd::MOVE: {
+        if (!workspace::containsYaw(cmd.yaw)) {
+            sendEvent(Event::MOVE_REJECTED,(int32_t)MoveRejectReason::YAW_RANGE); break;
+        }
+        if (!gState.yawReady || gCtx.starting) {
+            sendEvent(Event::MOVE_REJECTED,(int32_t)MoveRejectReason::NOT_READY); break;
+        }
         // 所有拒绝都在"开始执行"之前，必须给出原因事件，不能让上位机等一个不会来的结果。
         if (!workspace::contains(cmd.x, cmd.y)) {
             sendEvent(Event::MOVE_RANGE);
@@ -341,7 +448,8 @@ static void handleCmd(const CmdMsg& cmd) {
             break;
         }
         float len[4];
-        if (!gCtx.model.inverse(cmd.x, cmd.y, len)) {
+        const yawkin::Pose target{cmd.x,cmd.y,gCtx.yawOrigin+cmd.yaw};
+        if (!gCtx.yawModel.inverse(target, len)) {
             sendEvent(Event::MOVE_REJECTED, (int32_t)MoveRejectReason::GEOMETRY);
             break;
         }
@@ -365,9 +473,11 @@ static void handleCmd(const CmdMsg& cmd) {
 
         // 全部检查通过后才关后台补紧：被拒绝的 MOVE 不应让补紧永久停摆。
         gCtx.loadHold.stop();
-        gCtx.holdArmPending = false;
-        gCtx.moveReqX = cmd.x;
-        gCtx.moveReqY = cmd.y;
+        gCtx.target = target;
+        gCtx.operationStartMs = millis();
+        portENTER_CRITICAL(&gState.mux);
+        gState.targetYaw = cmd.yaw;
+        portEXIT_CRITICAL(&gState.mux);
         gCtx.moveActive = true;
         gCtx.approachPass = 0;
         gCtx.moveFbLost = false;
@@ -384,8 +494,8 @@ static void handleCmd(const CmdMsg& cmd) {
         break;
     }
     case Cmd::STOP: {
+        cancelStart();
         gCtx.loadHold.stop();
-        gCtx.holdArmPending = false;
         gCtx.moveActive = false;
         gCtx.jogActive  = false;
         holdServos();
@@ -393,7 +503,7 @@ static void handleCmd(const CmdMsg& cmd) {
     }
     case Cmd::DIAG_COLLECT: {
         portENTER_CRITICAL(&gState.mux);
-        gState.holdState = gCtx.holdArmPending ? LoadHoldState::WAITING
+        gState.holdState = gCtx.starting ? LoadHoldState::WAITING
             : !gCtx.loadHold.enabled() ? LoadHoldState::OFF
             : gCtx.loadHold.adjusting() ? LoadHoldState::ADJUSTING : LoadHoldState::MONITORING;
         for (int i = 0; i < 4; ++i) {
@@ -416,12 +526,19 @@ static void handleCmd(const CmdMsg& cmd) {
 
 // ---------- Core1：MOVE 正式移动规划 ----------
 // 放绳完成后一次下发最终目标；四路只按全行程比例配速，不在中间目标停稳。
+static uint32_t approachTimeout(const moveplan::ApproachPlan& plan) {
+    const uint32_t base = (uint32_t)(plan.durationMs * MOVE_TIMEOUT_FACTOR) +
+        MOVE_TIMEOUT_MARGIN_MS + MOVE_LOAD_SETTLE_MS +
+        (MOVE_OVERLOAD_TICKS - 1) * MOTION_TASK_PERIOD_MS;
+    return moveaux::scaledTimeout(base);
+}
+
 static void startApproachFromHere() {
     int32_t current[4];
     for (int axis = 0; axis < 4; ++axis) current[axis] = gCtx.bus.pos[axis];
 
     const moveplan::ApproachPlan plan =
-        moveplan::makeApproachPlan(current, gCtx.moveGoalAbs);
+        moveplan::makeApproachPlan(current, gCtx.moveGoalAbs, gCtx.target.yaw-gCtx.pose.yaw);
     gCtx.movePhase = MovePhase::APPROACHING;
     gCtx.moveWaitStep = MoveWaitStep::APPROACHING;
     gCtx.moveWaitStepIndex = 1;
@@ -432,107 +549,76 @@ static void startApproachFromHere() {
     for (int axis = 0; axis < 4; ++axis) target[axis] = (int16_t)gCtx.moveGoalAbs[axis];
     gCtx.bus.syncWritePos(target, plan.speed);
     gCtx.moveWaitStartMs = millis();
-    const uint32_t baseTimeout = (uint32_t)(plan.durationMs * MOVE_TIMEOUT_FACTOR) +
-        MOVE_TIMEOUT_MARGIN_MS + MOVE_LOAD_SETTLE_MS +
-        (MOVE_OVERLOAD_TICKS - 1) * MOTION_TASK_PERIOD_MS;
-    gCtx.moveDeadlineMs = gCtx.moveWaitStartMs + moveaux::scaledTimeout(baseTimeout);
+    gCtx.moveDeadlineMs = gCtx.moveWaitStartMs + approachTimeout(plan);
 }
 
 static void finishMove() {
-    // 用张紧后的实际绳长做正解 → 更新 gState 的实时位置（位置补偿）
-    float len[4];
-    currentLen(len);
-    kin::Vec3 actual;
-    bool ok = gCtx.model.forwardTolerant(len, FWD_KIN_TOL_MM, FWD_KIN_COMMON_MODE_MM, actual);
-    portENTER_CRITICAL(&gState.mux);
-    gState.fbValid = ok;
-    if (ok) { gState.x = actual.x; gState.y = actual.y; gState.z = actual.z; }
-    portEXIT_CRITICAL(&gState.mux);
-
-    if (!ok) {
-        // 正解本身不成立（四路彼此不一致或超出模型），不能按"落点偏差 0"上报。
-        // 把原始解与四路残差一起送出，便于区分断线、方向符号与几何配置问题。
-        EventMsg ev{};
-        ev.type = Event::MOVE_FK_FAIL;
-        gCtx.moveActive = false;
-        kin::Vec3 raw;
-        if (gCtx.model.solve(len, raw)) {
-            ev.a = (int32_t)std::lround(raw.x * 100.0f);
-            ev.pos = (int32_t)std::lround(raw.y * 100.0f);
-            float fitted[4];
-            if (gCtx.model.inverse(raw.x, raw.y, fitted)) {
-                for (int i = 0; i < 4; ++i)
-                    ev.moveFault.lenResidual[i] =
-                        (int16_t)std::lround((len[i] - fitted[i]) * 100.0f);
-            }
+    if (!gCtx.poseValid) { abortMove(Event::MOVE_FK_FAIL); return; }
+    if (gCtx.starting) {
+        gCtx.yawOrigin=gCtx.pose.yaw;
+        gCtx.target=gCtx.pose;
+        gCtx.starting=false;
+        portENTER_CRITICAL(&gState.mux);
+        gState.startPending=false;
+        gState.yawReady=true;
+        gState.yaw=gState.targetYaw=0;
+        portEXIT_CRITICAL(&gState.mux);
+    } else if (!poseClose(gCtx.pose,gCtx.target)) {
+        int16_t corrected[4];
+        if (MOVE_LANDING_RETRY_ENABLE && gCtx.approachPass < POSE_CORRECTION_MAX_PASSES &&
+            correctedGoals(gCtx.target,gCtx.moveAux.goal,corrected)) {
+            for(int i=0;i<4;++i) gCtx.moveGoalAbs[i]=corrected[i];
+            ++gCtx.approachPass;
+            startApproachFromHere();
+            return;
         }
-        ev.moveFault.phase = gCtx.movePhase;
-        ev.moveFault.waitStep = gCtx.moveWaitStep;
-        ev.moveFault.stepIndex = gCtx.moveWaitStepIndex;
-        ev.moveFault.lastWaitReason = gCtx.moveWaitReason;
-        ev.moveFault.waitMs = millis() - gCtx.moveWaitStartMs;
-        ev.moveFault.timeoutMs = gCtx.moveDeadlineMs - gCtx.moveWaitStartMs;
-        ev.moveFault.settledMs = gCtx.moveSettled.confirmedMs();
-        for (int i = 0; i < 4; ++i) {
-            ev.moveFault.position[i] = gCtx.bus.pos[i];
-            ev.moveFault.goal[i] = (int16_t)gCtx.moveAux.goal[i];
-            ev.moveFault.load[i] = gCtx.bus.load[i];
-            ev.moveFault.speed[i] = gCtx.bus.speed[i];
-            ev.moveFault.moving[i] = gCtx.bus.moving[i];
-            if (gCtx.bus.axisFresh(i)) ev.moveFault.freshMask |= (uint8_t)(1u << i);
-        }
-        postEvent(ev);
+        abortMove(Event::MOVE_LANDING_FAIL);
         return;
-    }
-
-    const float dx = ok ? actual.x - gCtx.moveReqX : 0.0f;
-    const float dy = ok ? actual.y - gCtx.moveReqY : 0.0f;
-    if (ok && std::fabs(dx) <= FWD_KIN_TOL_MM && std::fabs(dy) <= FWD_KIN_TOL_MM) {
-        gCtx.moveActive = false;
-        // 保留产生拉力的最终目标，以该落点为后台补紧的新累计行程基准。
-        gCtx.loadHold.arm(gCtx.bus.pos, gCtx.moveAux.goal);
+    } else {
+        gCtx.moveActive=false;
+        gCtx.holdTarget=gCtx.target;
+        gCtx.holdCorrections=0;
+        gCtx.loadHold.arm(gCtx.bus.pos,gCtx.moveAux.goal);
         sendEvent(Event::MOVE_DONE);
         return;
     }
-
-#if MOVE_LANDING_RETRY_ENABLE
-    // 张紧会继续收绳，可能把平台带离请求点。残差在可纠正范围内时用原几何目标
-    // 再走一轮（纠正轮不再张紧），避免把"张紧位移"直接报成一次失败的 MOVE。
-    if (ok && gCtx.approachPass == 0 && std::hypot(dx, dy) <= MOVE_LANDING_RETRY_MM) {
-        gCtx.approachPass = 1;
-        startApproachFromHere();
-        return; // moveActive 保持 true，等纠正轮到位后再次验收
-    }
-#endif
-
-    gCtx.moveActive = false;
-    EventMsg ev{};
-    ev.type = Event::MOVE_LANDING_FAIL;
-    ev.a = (int32_t)std::lround(dx * 100.0f);  // 单位 0.01 mm
-    ev.pos = (int32_t)std::lround(dy * 100.0f);
-    ev.moveFault.phase = gCtx.movePhase;
-    ev.moveFault.waitStep = gCtx.moveWaitStep;
-    ev.moveFault.stepIndex = gCtx.moveWaitStepIndex;
-    ev.moveFault.lastWaitReason = MoveWaitReason::NONE;
-    ev.moveFault.waitMs = millis() - gCtx.moveWaitStartMs;
-    ev.moveFault.timeoutMs = gCtx.moveDeadlineMs - gCtx.moveWaitStartMs;
-    ev.moveFault.settledMs = gCtx.moveSettled.confirmedMs();
-    for (int i = 0; i < 4; ++i) {
-        ev.moveFault.position[i] = gCtx.bus.pos[i];
-        ev.moveFault.goal[i] = (int16_t)(gCtx.movePhase == MovePhase::APPROACHING
-            ? gCtx.moveGoalAbs[i] : gCtx.moveAux.goal[i]);
-        ev.moveFault.load[i] = gCtx.bus.load[i];
-        ev.moveFault.speed[i] = gCtx.bus.speed[i];
-        ev.moveFault.moving[i] = gCtx.bus.moving[i];
-        if (gCtx.bus.axisFresh(i)) ev.moveFault.freshMask |= (uint8_t)(1u << i);
-    }
-    postEvent(ev);
+    // Initial START: keep the loaded targets, expose zero only once.
+    gCtx.moveActive=false;
+    gCtx.holdTarget=gCtx.target;
+    gCtx.holdCorrections=0;
+    gCtx.loadHold.arm(gCtx.bus.pos,gCtx.moveAux.goal);
+    sendEvent(Event::MODE_READY,(int32_t)Mode::START);
 }
 
-static void abortMove(Event reason = Event::MOVE_TIMEOUT, int overloadedAxis = -1) {
+static void abortMove(Event reason, int overloadedAxis) {
     EventMsg ev{};
     ev.type = reason;
-    if (overloadedAxis >= 0) {
+    ev.moveFault.yawActual=gCtx.pose.yaw-gCtx.yawOrigin;
+    ev.moveFault.yawTarget=gCtx.target.yaw-gCtx.yawOrigin;
+    ev.moveFault.yawValid=gCtx.poseValid && gState.yawReady;
+    if (reason == Event::MOVE_FK_FAIL && gCtx.havePose && feedbackOk()) {
+        float observed[4], reference[4];
+        currentLen(observed);
+        if (gCtx.yawModel.inverse(gCtx.pose, reference)) {
+            ev.moveFault.residualValid = true;
+            for (int i = 0; i < 4; ++i)
+                ev.moveFault.lenResidual[i] = observed[i] - reference[i];
+        }
+    }
+    if (reason==Event::MOVE_LANDING_FAIL) {
+        ev.a=(int32_t)std::lround((gCtx.pose.x-gCtx.target.x)*100);
+        ev.pos=(int32_t)std::lround((gCtx.pose.y-gCtx.target.y)*100);
+    }
+    if (gCtx.starting) {
+        ev.type=Event::START_FAILED;
+        ev.a=(int32_t)(reason==Event::MOVE_NO_FEEDBACK ? StartFailure::NO_FEEDBACK :
+            reason==Event::MOVE_OVERLOAD ? StartFailure::OVERLOAD :
+            reason==Event::MOVE_CHECK_FAIL ? StartFailure::CHECK_FAIL :
+            reason==Event::MOVE_FK_FAIL ? StartFailure::FK_FAIL : StartFailure::TIMEOUT);
+        gCtx.starting=false;
+        invalidateYaw();
+    }
+    if (overloadedAxis >= 0 && ev.type!=Event::START_FAILED) {
         ev.a = SERVO_IDS[overloadedAxis];
         ev.pos = gCtx.bus.load[overloadedAxis];
     }
@@ -560,6 +646,10 @@ static void abortMove(Event reason = Event::MOVE_TIMEOUT, int overloadedAxis = -
 static void advanceMove() {
     using Phase = MovePhase;
 
+    if ((uint32_t)(millis()-gCtx.operationStartMs) >
+        (gCtx.starting ? START_TENSION_TIMEOUT_MS : MOVE_OPERATION_TIMEOUT_MS)) {
+        abortMove(); return;
+    }
     uint8_t freshMask = 0;
     for (int i = 0; i < 4; ++i)
         if (gCtx.bus.axisFresh(i)) freshMask |= (uint8_t)(1u << i);
@@ -593,7 +683,9 @@ static void advanceMove() {
         goal[i] = gCtx.movePhase == Phase::APPROACHING
             ? gCtx.moveGoalAbs[i] : gCtx.moveAux.goal[i];
     }
-    if (gCtx.movePhase != Phase::TENSIONING &&
+    const bool correcting = gCtx.movePhase == Phase::APPROACHING && gCtx.approachPass > 0;
+    const Phase settlePhase = correcting ? Phase::TENSIONING : gCtx.movePhase;
+    if (gCtx.movePhase != Phase::TENSIONING && !correcting &&
         !moveaux::atGoal(gCtx.bus.pos, goal, gCtx.movePhase)) {
         gCtx.moveWaitReason = MoveWaitReason::POSITION;
         gCtx.moveSettled.reset();
@@ -601,9 +693,9 @@ static void advanceMove() {
         return;
     }
     if (!gCtx.moveSettled.update(gCtx.bus.pos, gCtx.bus.speed, gCtx.bus.moving,
-                                freshMask, millis(), gCtx.movePhase)) {
+                                freshMask, millis(), settlePhase)) {
         gCtx.moveWaitReason = MoveWaitReason::SETTLING;
-        if (moveaux::motionDetected(gCtx.bus.speed, gCtx.bus.moving, gCtx.movePhase))
+        if (moveaux::motionDetected(gCtx.bus.speed, gCtx.bus.moving, settlePhase))
             gCtx.moveWaitReason = MoveWaitReason::MOVING;
         gCtx.moveOverload.reset();
         return;
@@ -617,6 +709,11 @@ static void advanceMove() {
 
     // ── TENSIONING：到达原几何目标后，再逐路小步收绳 ────────────────────
     if (gCtx.movePhase == Phase::TENSIONING) {
+        const int overloaded=gCtx.moveOverload.update(gCtx.bus.load,freshMask,0x0F);
+        if (overloaded>=0) { abortMove(Event::MOVE_OVERLOAD,overloaded); return; }
+        for(int i=0;i<4;++i) if(gCtx.bus.load[i]>=MOVE_LOAD_HARD_ABORT) {
+            gCtx.moveWaitReason=MoveWaitReason::LOAD_CONFIRM; return;
+        }
         int16_t previousGoal[4];
         for (int i = 0; i < 4; ++i) previousGoal[i] = gCtx.moveAux.goal[i];
         const bool allDone = gCtx.moveAux.advanceTension(gCtx.bus.pos, gCtx.bus.load,
@@ -655,18 +752,15 @@ static void advanceMove() {
     for (int i = 0; i < 4; ++i) {
         int32_t err = (int32_t)gCtx.bus.pos[i] - goal[i];
         if (err < 0) err = -err;
-        if (err <= convTol) converged |= (uint8_t)(1u << i);
+        if (correcting || err <= convTol) converged |= (uint8_t)(1u << i);
     }
     const int overloaded = gCtx.moveOverload.update(gCtx.bus.load, freshMask, converged);
     if (overloaded >= 0) {
         abortMove(Event::MOVE_OVERLOAD, overloaded);
         return;
     }
-    // 纠正轮到达后直接验收，不叠加第二遍张紧（否则会再次把平台带走）。
-    if (gCtx.approachPass > 0) {
-        finishMove();
-        return;
-    }
+    for(int i=0;i<4;++i) if(gCtx.bus.load[i]>=MOVE_LOAD_HARD_ABORT) return;
+    // Corrective approaches also recheck tension before declaring DONE.
     // 正式移动只下发一次；终点停稳后以当前实际位置为张紧基准。
     gCtx.movePhase = Phase::TENSIONING;
     gCtx.moveWaitStep = MoveWaitStep::TENSION_SETTLING;
@@ -685,17 +779,37 @@ static void advanceLoadHold() {
     uint8_t freshMask = 0;
     for (int i = 0; i < 4; ++i)
         if (gCtx.bus.axisFresh(i)) freshMask |= (uint8_t)(1u << i);
-    if (gCtx.holdArmPending) {
-        if (freshMask != 0x0F) return;
-        gCtx.loadHold.arm(gCtx.bus.pos);
-        gCtx.holdArmPending = false;
-    }
     const bool wasAdjusting = gCtx.loadHold.adjusting();
     const uint32_t now = millis();
     using Result = moveaux::HoldResult;
     const Result result = gCtx.loadHold.update(gCtx.bus.pos, gCtx.bus.load, gCtx.bus.speed,
                                                gCtx.bus.moving, freshMask, now, SERVO_CABLE_LENGTH_SIGN);
     if (!wasAdjusting && gCtx.loadHold.adjusting()) sendEvent(Event::HOLD_STARTED);
+    if (gCtx.loadHold.enabled() && freshMask==0x0F &&
+        gCtx.loadHold.settledMs()>=MOVE_LOAD_SETTLE_MS &&
+        (result==Result::RESTORED || (result==Result::NONE && !gCtx.loadHold.adjusting() &&
+                                    gCtx.loadHold.waitReason()==MoveWaitReason::NONE))) {
+        if (!gCtx.poseValid || !poseClose(gCtx.pose,gCtx.holdTarget)) {
+            int16_t corrected[4];
+            if (gCtx.holdCorrections < POSE_CORRECTION_MAX_PASSES &&
+                correctedGoals(gCtx.holdTarget,gCtx.loadHold.goal(),corrected)) {
+                int32_t current[4], goal[4];
+                for (int i = 0; i < 4; ++i) {
+                    current[i] = gCtx.bus.pos[i];
+                    goal[i] = corrected[i];
+                }
+                const auto plan = moveplan::makeApproachPlan(current, goal,
+                    gCtx.holdTarget.yaw - gCtx.pose.yaw);
+                if (gCtx.loadHold.retarget(corrected, now, approachTimeout(plan))) {
+                    ++gCtx.holdCorrections;
+                    gCtx.bus.syncWritePos(corrected, plan.speed);
+                    return;
+                }
+            }
+            gCtx.loadHold.stop(); holdServos(); sendEvent(Event::HOLD_POSE_FAIL);
+            return;
+        }
+    }
     if (result == Result::TARGET_CHANGED) {
         gCtx.bus.syncWritePos(gCtx.loadHold.goal(), SERVO_JOG_SPEED);
     } else if (result == Result::RESTORED) {
@@ -711,6 +825,9 @@ static void advanceLoadHold() {
             ev.pos = gCtx.bus.load[axis];
         }
         MoveFaultSnapshot& fault = ev.moveFault;
+        fault.yawActual=gCtx.pose.yaw-gCtx.yawOrigin;
+        fault.yawTarget=gCtx.holdTarget.yaw-gCtx.yawOrigin;
+        fault.yawValid=gCtx.poseValid && gState.yawReady;
         fault.phase = MovePhase::TENSIONING;
         fault.waitStep = gCtx.loadHold.stepIndex() ? MoveWaitStep::TENSION_STEP : MoveWaitStep::TENSION_SETTLING;
         fault.stepIndex = gCtx.loadHold.stepIndex();
@@ -780,27 +897,30 @@ static void advanceJog() {
 
 // ---------- Core1：周期反馈与共享状态 ----------
 static void updateFb() {
-    const bool stale = gCtx.bus.feedbackStale();
-    const bool raw = gCtx.bus.haveRaw();
-    portENTER_CRITICAL(&gState.mux);
-    gState.feedbackStale = stale;
-    gState.multiTurnMask = gCtx.bus.multiTurnMask();
-    gState.busErrors = (int32_t)gCtx.bus.busErrors();
-    if (!raw || stale) {
-        gState.fbValid = false;
-        portEXIT_CRITICAL(&gState.mux);
-        return;
-    }
-    portEXIT_CRITICAL(&gState.mux);
+    bool fresh=true;
+    for(int i=0;i<4;++i) fresh=fresh && gCtx.bus.axisFresh(i);
+    gCtx.poseValid=false;
     float len[4];
     currentLen(len);
-    kin::Vec3 c;
-    // 共模容差：绳伸长/机架形变造成的四路同向偏差不判失败，只判各轴不一致。
-    bool ok = gCtx.model.forwardTolerant(len, FWD_KIN_TOL_MM, FWD_KIN_COMMON_MODE_MM, c);
+    // Relaxed cable payout is not a valid geometric pose observation.
+    if (gState.zeroed && fresh && !(gCtx.moveActive && gCtx.movePhase==MovePhase::PRE_RELAXING)) {
+        yawkin::Pose actual;
+        if (gCtx.yawModel.forward(len,gCtx.pose,YAW_FK_RESIDUAL_MM,actual)) {
+            gCtx.pose=actual; gCtx.poseValid=true; gCtx.havePose=true;
+        }
+    }
+    kin::Vec3 center;
+    if (gCtx.poseValid && !gCtx.model.center(gCtx.pose.x,gCtx.pose.y,center)) gCtx.poseValid=false;
     portENTER_CRITICAL(&gState.mux);
-    for (int i = 0; i < 4; ++i) gState.pos[i] = gCtx.bus.pos[i];
-    gState.fbValid = ok;
-    if (ok) { gState.x = c.x; gState.y = c.y; gState.z = c.z; }
+    gState.feedbackStale=gCtx.bus.feedbackStale();
+    gState.multiTurnMask=gCtx.bus.multiTurnMask();
+    gState.busErrors=(int32_t)gCtx.bus.busErrors();
+    gState.fbValid=gCtx.poseValid;
+    for(int i=0;i<4;++i) { gState.pos[i]=gCtx.bus.pos[i]; gState.load[i]=gCtx.bus.load[i]; }
+    if(gCtx.poseValid) {
+        gState.x=center.x; gState.y=center.y; gState.z=center.z;
+        gState.yaw=gCtx.pose.yaw-gCtx.yawOrigin;
+    }
     portEXIT_CRITICAL(&gState.mux);
 }
 
@@ -822,6 +942,7 @@ static void checkPresetOnce() {
 #if ZERO_PRESET_VERIFY_MODE == 2
     portENTER_CRITICAL(&gState.mux);
     gState.zeroed = false;
+    gState.yawReady = false;
     portEXIT_CRITICAL(&gState.mux);
 #endif
 #endif
@@ -901,7 +1022,9 @@ static void passthroughUsbToServo() {
                 CmdMsg m{};
                 m.type = Cmd::MODE_CHANGE;
                 m.mode = Mode::STANDBY;
+                m.modeSequence = queuedModeSequence + 1;
                 while (xQueueSend(cmdQueue, &m, pdTRUE) != pdTRUE) vTaskDelay(1);
+                queuedModeSequence = m.modeSequence;
                 parseMode = Mode::STANDBY; // 队列有序：后续命令排在 MODE_CHANGE 之后
                 continue;
             }
@@ -914,6 +1037,9 @@ static void captureDiagReport() {
     DiagReport report{};
     portENTER_CRITICAL(&gState.mux);
     report.mode = gState.mode;
+    report.yawReady=gState.yawReady;
+    report.yaw=gState.yaw;
+    report.targetYaw=gState.targetYaw;
     report.zeroed = gState.zeroed;
     report.fbValid = gState.fbValid;
     report.feedbackStale = gState.feedbackStale;
@@ -998,6 +1124,13 @@ static void emitDiagLine() {
                       LOAD_HOLD_MIN, MOVE_LOAD_TENSION);
         break;
     case 10:
+        Serial.printf("YAW,ready=%d,valid=%d,deg=",gDiag.yawReady?1:0,(gDiag.yawReady && gDiag.fbValid)?1:0);
+        if(gDiag.yawReady && gDiag.fbValid) Serial.print(gDiag.yaw,2); else Serial.print("?");
+        Serial.print(",target=");
+        if(gDiag.yawReady) Serial.print(gDiag.targetYaw,2); else Serial.print("?");
+        Serial.println();
+        break;
+    case 11:
         Serial.printf("DROPPED,evt=%lu\r\n", (unsigned long)gDiag.eventDropped);
         break;
     default:
@@ -1017,18 +1150,18 @@ static void handleEvent(const EventMsg& ev) {
         dbgPass = true;
         escArmed = false;
         escCount = 0;
-        parseMode = Mode::DEBUG;
+        refreshParseMode();
         Serial.println("OK,DEBUG");
         Serial.println("EVT,MODE,DEBUG_READY");
         break;
     }
     case Event::MODE_READY:
-        parseMode = (Mode)ev.a;
+        refreshParseMode();
         Serial.print("OK,");
         Serial.println(pcore::modeName((Mode)ev.a));
         break;
     case Event::MODE_STANDBY_READY:
-        parseMode = Mode::STANDBY;
+        refreshParseMode();
         Serial.println("OK,STANDBY");
         Serial.println("EVT,MODE,STANDBY_READY");
         break;
@@ -1038,7 +1171,8 @@ static void handleEvent(const EventMsg& ev) {
         Serial.println();
         break;
     case Event::ZERO_DONE:
-        if (ev.a == -2) Serial.println("ERR,ZERO,NO_FEEDBACK");
+        if (ev.a == -4) Serial.println("ERR,ZERO,INVALID_GEOMETRY");
+        else if (ev.a == -2) Serial.println("ERR,ZERO,NO_FEEDBACK");
         else if (ev.a == -3) Serial.println("ERR,ZERO,NO_MULTITURN");
         else if (ev.a == -1) Serial.println("ERR,ZERO,OUT_OF_GEOM");
         else {
@@ -1081,6 +1215,7 @@ static void handleEvent(const EventMsg& ev) {
         Serial.printf("EVT,ZERO,PRESET_MISMATCH,mask=%ld\r\n", (long)ev.a);
         Serial.println("NOTE: 上电反馈与预设计数不一致，请确认平台姿态后重新 ZERO");
         break;
+    case Event::START_FAILED:
     case Event::MOVE_TIMEOUT:
     case Event::MOVE_CHECK_FAIL:
     case Event::MOVE_OVERLOAD:
@@ -1090,6 +1225,9 @@ static void handleEvent(const EventMsg& ev) {
     case Event::HOLD_TIMEOUT:
     case Event::HOLD_LIMIT:
     case Event::HOLD_OVERLOAD: {
+        if(ev.type==Event::START_FAILED) {
+            refreshParseMode();
+        }
         char out[64];
         proto::eventLine(out, sizeof(out), ev);
         Serial.println(out);
@@ -1097,7 +1235,7 @@ static void handleEvent(const EventMsg& ev) {
         if (fault.waitStep == MoveWaitStep::NONE) break;
         const char* phase = fault.phase == MovePhase::PRE_RELAXING ? "PRE_RELAXING"
             : fault.phase == MovePhase::APPROACHING ? "APPROACHING" : "TENSIONING";
-        const char* source = (ev.type == Event::HOLD_TIMEOUT || ev.type == Event::HOLD_LIMIT ||
+        const char* source = ev.type==Event::START_FAILED ? "START" : (ev.type == Event::HOLD_TIMEOUT || ev.type == Event::HOLD_LIMIT ||
                               ev.type == Event::HOLD_OVERLOAD) ? "HOLD" : "MOVE";
         Serial.printf("%s_FAULT,phase=%s,step=%u,step_no=%lu,wait_ms=%lu,limit_ms=%lu\r\n", source, phase,
                       (unsigned)fault.waitStep, (unsigned long)fault.stepIndex,
@@ -1110,11 +1248,19 @@ static void handleEvent(const EventMsg& ev) {
                           SERVO_IDS[i], fault.position[i], fault.goal[i],
                           (long)fault.goal[i] - fault.position[i], fault.load[i],
                           (fault.freshMask >> i) & 1u, fault.speed[i], fault.moving[i]);
-        if (ev.type == Event::MOVE_FK_FAIL)
-            // 每路 "实测绳长 − 模型反解绳长"；四路同向且接近 → 弹性/形变，方向相反 → 断线或方向符号
-            Serial.printf("FK,len_err=%.2f,%.2f,%.2f,%.2f mm\r\n",
-                          fault.lenResidual[0] * 0.01f, fault.lenResidual[1] * 0.01f,
-                          fault.lenResidual[2] * 0.01f, fault.lenResidual[3] * 0.01f);
+        if (fault.yawValid)
+            Serial.printf("%s_YAW,actual=%.2f,target=%.2f,err=%.2f deg\r\n",source,
+                          fault.yawActual,fault.yawTarget,fault.yawTarget-fault.yawActual);
+        else if (ev.type == Event::START_FAILED) Serial.println("START_YAW,actual=?,target=?,err=?");
+        else Serial.printf("%s_YAW,actual=?,target=%.2f,err=?\r\n",source,fault.yawTarget);
+        if (ev.type == Event::MOVE_FK_FAIL ||
+            (ev.type == Event::START_FAILED && ev.a == (int32_t)StartFailure::FK_FAIL)) {
+            if (fault.residualValid)
+                Serial.printf("FK,reference=LAST_VALID,len_err=%.2f,%.2f,%.2f,%.2f mm\r\n",
+                              fault.lenResidual[0], fault.lenResidual[1],
+                              fault.lenResidual[2], fault.lenResidual[3]);
+            else Serial.println("FK,reference=UNAVAILABLE,len_err=?");
+        }
         break;
     }
     default: {
@@ -1128,6 +1274,7 @@ static void handleEvent(const EventMsg& ev) {
 
 // ---------- Core0：命令分发 ----------
 static void handleLine(const char* line) {
+    refreshParseMode();
     pcore::ParseResult pr = pcore::parseLine(line, parseMode);
     if (pr.outcome == pcore::ParseOutcome::ERROR) {
         Serial.println(pr.text);
@@ -1157,9 +1304,11 @@ static void handleLine(const char* line) {
         // 可能在双核下看到过期值，表现为莫名的 NO_FEEDBACK / NO_MULTITURN。
         portENTER_CRITICAL(&gState.mux);
         const bool zeroed = gState.zeroed;
+        const bool ready = gState.yawReady && !gState.startPending;
         const bool stale = gState.feedbackStale;
         const uint8_t mtMask = gState.multiTurnMask;
         portEXIT_CRITICAL(&gState.mux);
+        if (!ready) { Serial.println("ERR,MOVE,NOT_READY"); return; }
         if (!zeroed) { Serial.println("ERR,MOVE,NOT_ZEROED"); return; }
         if (mtMask != 0x0F) { Serial.println("ERR,MOVE,NO_MULTITURN"); return; }
         if (stale) { Serial.println("ERR,MOVE,NO_FEEDBACK"); return; }
@@ -1181,6 +1330,7 @@ static void handleLine(const char* line) {
         return;
     }
     if (pr.cmd.type == Cmd::STOP) Stepper::stop();
+    if (pr.cmd.type == Cmd::MODE_CHANGE) pr.cmd.modeSequence = queuedModeSequence + 1;
     if (xQueueSend(cmdQueue, &pr.cmd, 0) != pdTRUE) {
         Serial.print("ERR,");
         Serial.print(pcore::cmdName(pr.cmd.type));
@@ -1190,6 +1340,7 @@ static void handleLine(const char* line) {
     if (pr.cmd.type == Cmd::MODE_CHANGE) {
         // 排队的模式立即作为后续命令的解析依据（INIT\nZERO 连发）
         parseMode = pr.cmd.mode;
+        queuedModeSequence = pr.cmd.modeSequence;
         return; // OK,<MODE> 由 MODE_READY / MODE_*_READY 事件回执
     }
     if (pr.cmd.type == Cmd::MOVE) { Serial.println("OK,MOVE,QUEUED"); return; }
@@ -1199,7 +1350,8 @@ static void handleLine(const char* line) {
 
 // ---------- Core0：主任务 ----------
 static void usbProtocolTask(void*) {
-    static char lineBuf[64];
+    static char lineBuf[PROTOCOL_LINE_CAPACITY];
+    bool lineOverflow = false;
     size_t len = 0;
     for (;;) {
         if (dbgPass) {
@@ -1211,14 +1363,17 @@ static void usbProtocolTask(void*) {
         while (Serial.available()) {
             char c = (char)Serial.read();
             if (c == '\r' || c == '\n') {
-                if (len > 0) {
+                if (lineOverflow) {
+                    Serial.println("ERR,LINE_TOO_LONG");
+                    lineOverflow=false; len=0;
+                } else if (len > 0) {
                     lineBuf[len] = 0;
                     handleLine(lineBuf);
                     len = 0;
                 }
             } else if (len < sizeof(lineBuf) - 1) {
                 lineBuf[len++] = c;
-            }
+            } else { lineOverflow=true; }
         }
         EventMsg ev;
         while (xQueueReceive(eventQueue, &ev, 0) == pdTRUE) handleEvent(ev);
@@ -1241,6 +1396,7 @@ void setup() {
     gState.zeroed = zeroref::loadPreset(ZERO_PRESET_ENABLE, ZERO_PRESET_COUNTS,
                                       ZERO_PRESET_X_MM, ZERO_PRESET_Y_MM, gCtx.model,
                                       gState.zeroRef, gState.zeroLen);
+    gCtx.pose={ZERO_PRESET_X_MM,ZERO_PRESET_Y_MM,0};
     cmdQueue   = xQueueCreate(CMD_QUEUE_LEN, sizeof(CmdMsg));
     eventQueue = xQueueCreate(EVENT_QUEUE_LEN, sizeof(EventMsg));
     stepQueue  = xQueueCreate(EVENT_QUEUE_LEN, sizeof(StepEventMsg));

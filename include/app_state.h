@@ -36,11 +36,15 @@ struct SharedState {
     }
 
     Mode mode;
+    uint32_t appliedModeSequence = 0;
     bool zeroed;
     bool fbValid;           // 四路反馈新鲜且绳长相容
     bool feedbackStale;
     uint8_t multiTurnMask;
     LoadHoldState holdState = LoadHoldState::OFF; // Core1采集DIAG时保存补紧状态
+    bool yawReady = false;
+    bool startPending = false;
+    float yaw = 0.0f, targetYaw = 0.0f;
     float x, y, z;          // 正解位姿（z 为球面高度）
 
     // 舵机侧（Core1 维护）

@@ -5,6 +5,7 @@
 // 绳序：+x,+y,-x,-y = 索引 0,1,2,3 = 总线 ID 1,2,3,4。
 
 #include <cmath>
+#include <limits>
 
 namespace kin {
 
@@ -16,28 +17,45 @@ struct Vec3 {
 
 class Model {
 public:
-    // 默认参数与 Python CableSphereModel 一致
+    // Realtime builds must always use the explicit configured geometry.
+#ifdef RCM_REALTIME
+    Model() = delete;
+    Model(float R, float r, float h, float L)
+#else
+    // Legacy callers retain the original Python default geometry.
     Model(float R = 68.90f, float r = 8.77f, float h = 95.75f, float L = 144.00f)
+#endif
         : R_(R), r_(r), h_(h), L_(L) {}
 
-    // Python __post_init__ 校验：0 < r < R < L 且 0 < h < L
+    // 支持运动圆在固定出绳平面上方或下方；拒绝共面零位与正解退化。
     bool valid() const {
-        return (R_ > r_) && (r_ > 0.0f) && (L_ > R_) && (h_ > 0.0f) && (h_ < L_);
+        return std::isfinite(R_) && std::isfinite(r_) && std::isfinite(h_) && std::isfinite(L_) &&
+            (R_ > r_) && (r_ > 0.0f) && (L_ > R_) && (h_ > 0.0f) && (h_ != L_) &&
+            std::isfinite(k()) && std::fabs(k()) > 1e-6f;
     }
 
     // k = R - r*h/L（模型内几何常数；计数换算常数见 project_config.h K_COUNTS_PER_MM）
     float k() const { return R_ - r_ * h_ / L_; }
 
-    // 几何极限：圆环投影、坐标系轴、基座上方间隙三者取最小
+    // 几何极限：投影、轴线锥角、保持整个运动圆位于出绳平面的初始一侧。
     float thetaMax() const {
+        if (!valid()) return std::numeric_limits<float>::quiet_NaN();
         const float radius = std::hypot(L_, r_);
         const float delta  = std::atan2(r_, L_);
         const float projection = std::asin(R_ / radius) - delta;
         const float cone       = std::atan2(R_, h_);
-        const float above      = std::acos(h_ / radius) - delta;
+        float plane = 1.57079632679489661923f;
+        if (L_ > h_) {
+            // Lowest point: L*cos(theta)-r*sin(theta) >= h.
+            plane = std::acos(h_ / radius) - delta;
+        } else if (h_ < radius) {
+            // Highest point: L*cos(theta)+r*sin(theta) <= h.
+            // Keep only the interval connected to zero, before first crossing.
+            plane = delta - std::acos(h_ / radius);
+        } // h >= hypot(L,r): the whole circle stays below the plane for all tilts.
         float m = projection;
         if (cone < m)  m = cone;
-        if (above < m) m = above;
+        if (plane < m) m = plane;
         return m;
     }
 
@@ -45,7 +63,7 @@ public:
 
     // 球心坐标；越界/非有限 → false
     bool center(float x, float y, Vec3& out) const {
-        if (!(std::isfinite(x) && std::isfinite(y))) return false;
+        if (!valid() || !(std::isfinite(x) && std::isfinite(y))) return false;
         if (std::hypot(x, y) > rhoMax() + 1e-9f) return false;
         out.x = x;
         out.y = y;
@@ -55,16 +73,21 @@ public:
 
     // 逆运动学：目标 (x,y) → 四绳长度；越界/退化 → false
     bool inverse(float x, float y, float len[4]) const {
+        if (!len) return false;
         Vec3 c;
         if (!center(x, y, c)) return false;
-        const float base  = L_ * L_ + h_ * h_ + (R_ - r_) * (R_ - r_) - 2.0f * h_ * c.z;
+        // Equivalent to L²+h²-2hz, without cancellation near x=y=0.
+        // L-z=(x²+y²)/(L+z) also preserves tiny changes when float z rounds to L.
+        const float base = (L_ - h_) * (L_ - h_) + (R_ - r_) * (R_ - r_) +
+            2.0f * h_ * (x * x + y * y) / (L_ + c.z);
         const float gamma = 2.0f * R_ * r_ / (L_ * (L_ + c.z));
         const float k     = this->k();
         const float sq0   = base + gamma * x * x - 2.0f * k * x;
         const float sq1   = base + gamma * y * y - 2.0f * k * y;
         const float sq2   = base + gamma * x * x + 2.0f * k * x;
         const float sq3   = base + gamma * y * y + 2.0f * k * y;
-        if (sq0 <= 0.0f || sq1 <= 0.0f || sq2 <= 0.0f || sq3 <= 0.0f) return false;
+        if (!std::isfinite(sq0) || !std::isfinite(sq1) || !std::isfinite(sq2) || !std::isfinite(sq3) ||
+            sq0 <= 0.0f || sq1 <= 0.0f || sq2 <= 0.0f || sq3 <= 0.0f) return false;
         len[0] = std::sqrt(sq0);
         len[1] = std::sqrt(sq1);
         len[2] = std::sqrt(sq2);
@@ -72,8 +95,32 @@ public:
         return true;
     }
 
+    // Analytic derivative of the unchanged XY lengths: d(length_i)/d(x,y).
+    bool jacobian(float x, float y, float out[4][2]) const {
+        if (!out || !valid()) return false;
+        Vec3 c;
+        float lengths[4];
+        if (!center(x, y, c) || !inverse(x, y, lengths)) return false;
+        const float gamma = 2.0f * R_ * r_ / (L_ * (L_ + c.z));
+        const float ex[4] = {1, 0, -1, 0};
+        const float ey[4] = {0, 1, 0, -1};
+        float values[4][2];
+        for (int i = 0; i < 4; ++i) {
+            const float m = ex[i] * x + ey[i] * y;
+            const float radial = 2.0f * h_ / c.z + gamma * m * m / (c.z * (L_ + c.z));
+            const float along = 2.0f * gamma * m - 2.0f * k();
+            values[i][0] = (radial * x + along * ex[i]) / (2.0f * lengths[i]);
+            values[i][1] = (radial * y + along * ey[i]) / (2.0f * lengths[i]);
+            if (!std::isfinite(values[i][0]) || !std::isfinite(values[i][1])) return false;
+        }
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 2; ++j) out[i][j] = values[i][j];
+        return true;
+    }
+
     // 正解求解：四路绳长 → (x,y,z)，不做模型自洽校验。非正/非有限 → false
     bool solve(const float len[4], Vec3& out) const {
+        if (!valid() || !len) return false;
         if (!(std::isfinite(len[0]) && len[0] > 0.0f &&
               std::isfinite(len[1]) && len[1] > 0.0f &&
               std::isfinite(len[2]) && len[2] > 0.0f &&

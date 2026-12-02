@@ -1,6 +1,7 @@
 # 运动报错加固：减少误报、提升系统稳定性
 
-> 更新日期：2026-11-29
+> 原加固记录：2026-11-29；XY+yaw适用性更新：2026-11-30
+> 当前操作以 [flow_manual.md](flow_manual.md) 和 [xy_yaw_control.md](xy_yaw_control.md) 为准。第3.14节保留旧二维共模正解的历史分析；当前控制器已改为XY+yaw联合估计，不调用forwardTolerant，不使用4 mm共模扣除。
 > 适用固件：`src/main.cpp`、`include/move_aux.h`、`include/load_hold.h`、`src/servo_bus.cpp`、`include/project_config.h`
 
 ## 1. 问题背景
@@ -12,7 +13,7 @@
 3. **只用 Load 判断堵转/过载**：`acc=0` 的瞬时启动电流尖峰、到位后的正常保持张力都会被当成故障；
 4. **失败路径不给原因**：MOVE 被拒绝时上位机只收到 `OK,MOVE,QUEUED`，之后永远等不到结果。
 
-本次改动针对以上四类，尽量只动判据和事件，不改运动轨迹、速度和目标生成逻辑。
+2026-11-29的加固主要针对以上四类。2026-11-30已在此基础上加入三参数MOVE、START完整张紧后yaw建零及有界位姿纠正；下文明确标记被替代的历史实现。
 
 ## 2. 变更总览
 
@@ -25,13 +26,13 @@
 | 5 | STALL 只看负载 | 改为"负载高 **且** 几乎无位移"，并跳过启动加速段；事件报实际堵转通道 | `SERVO_STALL_ARM_MS`、`SERVO_STALL_MOVE_TOL_COUNTS` |
 | 6 | 终点过载阈值过低 | 到位后的通道改用硬上限，未到位仍用原阈值 | `MOVE_LOAD_HARD_ABORT` |
 | 7 | 拒绝静默、补紧被提前关闭 | 增加 `EVT,MOVE,REJECTED`；`loadHold.stop()` 移到检查通过之后 | `MoveRejectReason` |
-| 8 | 张紧位移导致落点误判 | 残差可纠正时用原几何目标再走一轮（不再叠加张紧） | `MOVE_LANDING_RETRY_ENABLE`、`MOVE_LANDING_RETRY_MM` |
+| 8 | 张紧位移导致落点误判 | 在当前带张力目标上叠加位姿修正，最多2轮，每轮重新张紧验收 | `MOVE_LANDING_RETRY_ENABLE`、`MOVE_LANDING_RETRY_MM` |
 | 9 | JOG 写失败/超时无事件 | 新增 `EVT,JOG,TIMEOUT`、`ERR,JOG,WRITE_FAIL` | — |
 | 10 | DIAG 阻塞控制拍 | 电压/温度改为每拍轮询一路并缓存 | — |
 | 11 | 跨核读非 volatile 字段 | Core0 前置检查改读 `gState` 快照 | — |
 | 12 | 预设 ZERO 与实际上电姿态不符 | 首帧反馈与预设计数比对一次，超差告警 | `ZERO_PRESET_VERIFY_MODE`、`ZERO_PRESET_VERIFY_COUNTS` |
-| 13 | 到位窗口配置与文档不一致 | 正式移动窗口统一为 10 counts，测试改按配置值构造边界 | `MOVE_APPROACH_TOL_COUNTS` |
-| 14 | 绳伸长/机架形变让正解不自洽 | 验收改为扣除共模后判各轴一致性；正解失败单独上报；可选一阶柔度补偿 | `FWD_KIN_COMMON_MODE_MM`、`SERVO_COMPLIANCE_*` |
+| 13 | 到位窗口配置与文档不一致 | 正式移动窗口当前为 20 counts，测试按配置值构造边界 | `MOVE_APPROACH_TOL_COUNTS` |
+| 14 | 绳伸长/机架形变让正解不自洽 | 历史二维版本扣除共模；现为XY+yaw联合估计，每路剩余残差≤4 mm；可选柔度补偿仍默认关闭 | `YAW_FK_RESIDUAL_MM`、`SERVO_COMPLIANCE_*` |
 
 ## 3. 逐项说明
 
@@ -104,7 +105,7 @@ if (freshMask != 0x0F) {
 - 已进入到位窗口的通道：只有达到 `MOVE_LOAD_HARD_ABORT`（默认 200，约 20%）才算过载；
 - 未进入窗口的通道：仍用 `MOVE_LOAD_OVERLOAD`（120），保留"受阻未收敛"的判断能力。
 
-`convergedMask` 由 `advanceMove()` 按 `|pos - goal| ≤ MOVE_APPROACH_TOL_COUNTS` 逐路计算。同时删除了"静态超限未满 3 次就继续保持终点目标"的阻塞循环——张紧本身会对 ≥70 的通道跳过追加，不需要再设一道闸。
+当前原始APPROACHING需四路先到±10 counts并停稳，所以这里使用200硬上限；张紧及带预紧纠正也按200检查。静态超限尚未满3次时继续保持，不追加张紧或纠正目标。后台HOLD使用120阈值，也先完成超限确认，不能靠位姿纠正跳过保护。
 
 ### 3.7 拒绝事件与后台补紧
 
@@ -112,19 +113,20 @@ if (freshMask != 0x0F) {
 
 **现在**：
 
-- 每条拒绝都发 `Event::MOVE_REJECTED`，`a` 为 `MoveRejectReason`，输出 `EVT,MOVE,REJECTED,reason=<MODE|BUSY|NOT_ZEROED|NO_MULTITURN|NO_FEEDBACK|OUT_OF_GEOM|OUT_OF_RANGE|RELAX_LIMIT>`。
-- `loadHold.stop()` / `holdArmPending = false` 移到全部检查通过、真正开始执行之前。被拒绝的 MOVE 不再影响补紧状态。
+- 每条拒绝都发 `Event::MOVE_REJECTED`，`a` 为 `MoveRejectReason`，输出 `EVT,MOVE,REJECTED,reason=<MODE|BUSY|NOT_READY|NOT_ZEROED|NO_MULTITURN|NO_FEEDBACK|OUT_OF_GEOM|OUT_OF_RANGE|YAW_RANGE|RELAX_LIMIT>`。
+- `loadHold.stop()` 移到全部检查通过、真正开始执行之前。被拒绝的 MOVE 不再影响补紧状态。
 
 ### 3.8 落点纠正
 
 **原来**：张紧最多再收 350 counts（约 4.8 mm 绳长），平台会被带走；`finishMove()` 用正解判断 `|dx|,|dy| ≤ FWD_KIN_TOL_MM`（2 mm），超差直接 `EVT,MOVE,CHECK_FAIL` 并放弃。
 
-**现在**（`MOVE_LANDING_RETRY_ENABLE`）：
+**当前XY+yaw实现**（`MOVE_LANDING_RETRY_ENABLE`）：
 
-- 超差且残差 `hypot(dx,dy) ≤ MOVE_LANDING_RETRY_MM`（12 mm）时，`approachPass` 置 1，用**原几何目标**再走一轮（`startApproachFromHere()`，截止时间同步重算）。
-- 纠正轮到达后直接验收，**不再叠加张紧**——否则会再次把平台带走、形成来回。
-- 仍超差才发 `EVT,MOVE,LANDING_FAIL,dx=<0.01mm>,dy=<0.01mm>`，并附带完整故障快照。
-- 残差超过 12 mm 不做纠正（更可能是模型、方向符号或 ZERO 参考问题，纠正没有意义）。
+- 联合正解每路残差≤4 mm，终点x/y各误差≤4 mm、yaw误差≤4°且四路静态Load≥50才成功。
+- 位姿超差但XY欧氏偏差≤12 mm、yaw偏差≤30°时，把“目标位姿与实际位姿的模型绳长差”叠加到当前带张力目标。保留预紧误差，不把目标退回裸几何目标。
+- 最多2次纠正，每次停稳后重新复核Load及张紧，再联合验收；纠正不强求加载目标误差回到20 counts以内。MOVE另有240 s总预算。
+- 超过纠正范围/次数仍超差报 `EVT,MOVE,LANDING_FAIL,dx=<0.01mm>,dy=<0.01mm>`，快照追加MOVE_YAW；仅yaw超差也会触发。正解无效单独报FK_FAIL。
+- 后台HOLD同样保存原XY/yaw目标及START原点，最多2次纠正；沿用MOVE配速/超时及yaw10°/s预算，纠正后复核Load。普通20-count补紧仍使用1000 ms时限。失败报POSE_FAIL，不靠重新定零隐藏漂移。
 
 ### 3.9 JOG 事件补全
 
@@ -156,9 +158,11 @@ NOTE: 上电反馈与预设计数不一致，请确认平台姿态后重新 ZERO
 
 ### 3.13 到位窗口
 
-`MOVE_APPROACH_TOL_COUNTS` 在工作区里已是 10，但文档和单元测试仍按 5 写（`test_approach_accepts_logged_endpoint_residual_within_five_counts` 一直失败）。现在统一为 10 counts（约 0.138 mm 绳长），测试改为**按配置常量构造边界**，阈值再调整时测试不会悄悄分叉。`docs/flow_manual.md`、`docs/proj_guide.md` 中的 ±5 表述已同步更正（起步放绳仍是 ±5）。
+此前 `MOVE_APPROACH_TOL_COUNTS` 已是10而测试和文档仍按5编写，因此改成按配置常量构造边界。2026-11-30又按要求将到位、停稳和运动学验收容差统一放宽2倍：正式移动20 counts（约0.276 mm）、放绳10 counts、张紧追加窗口20 counts、JOG/PAIR 4 counts、停稳漂移4 counts及速度反馈幅值100；FK每路残差4 mm、x/y各目标误差4 mm、yaw目标误差4°。完整参数对照见 [流程手册 §5.2](flow_manual.md#52-move-阶段与验收)。活动范围、自动纠正范围、负载保护、100 ms静稳时间和超时预算未变。新增模拟START测试验证约2.14 mm共同收绳偏差可接受，4.2 mm仍拒绝；该模拟不是缺少ZERO基准的现场日志完整重放。
 
-### 3.14 弹性形变：共模容差 + 柔度补偿
+### 3.14 弹性形变：旧二维共模方案记录与柔度补偿
+
+> 以下现场数据和共模推导属于2026-11-29二维版本的历史记录。当前XY+yaw控制器已替代其中的forwardTolerant路径；四绳估计三个变量只剩一项冗余，不再额外拟合共模自由量。不可按本节旧参数放宽当前三自由度验收。
 
 **现象**：`EVT,MOVE,LANDING_FAIL,dx=0,dy=0`。实测这一组数据（ZERO `{290,816,853,3634}`）：
 
@@ -175,26 +179,27 @@ NOTE: 上电反馈与预设计数不一致，请确认平台姿态后重新 ZERO
 
 > 注意：`dx=0,dy=0` 并不是"落点完全正确"，而是正解返回失败时 dx/dy 被置 0。这一版已把它们分开上报（见下）。
 
-**改动一：验收只惩罚各轴不一致（`kinematics.h` `forwardTolerant`）**
+**历史改动一（当前已被替代）：验收只惩罚各轴不一致（`kinematics.h` `forwardTolerant`）**
 
 - 先求解 `solve()`，再逐轮把残差的**共模分量**（四路均值）扣除后重新求解，最多 3 轮；
 - 共模超过 `FWD_KIN_COMMON_MODE_MM`（默认 4 mm）→ 失败；
 - 扣除共模后仍有单路超过 `FWD_KIN_TOL_MM`（2 mm）→ 失败——断线、丢包、方向符号错都在这一关被挡住；
 - 迭代而不是"减一次均值"的原因：共模偏移会让 x、y 产生二阶偏差（20 mm 处约 0.6 mm），迭代后回到真实位姿，报告的坐标可以直接用于落点验收与 DIAG。
 
-`updateFb()` 与 `finishMove()` 都改用该版本；`forward()` 严格版保留给单元测试与外部工具。
+当时的updateFb/finishMove使用该版本。当前主控制器使用 `yawkin::Model::forward`，旧forward/forwardTolerant仍保留于原模型供历史对照和测试。
 
-**改动二：正解失败单独上报（`EVT,MOVE,FK_FAIL`）**
+**当前保留并修正的正解失败诊断（`EVT,MOVE,FK_FAIL`）**
 
 以前正解失败也发 `LANDING_FAIL,dx=0,dy=0`，看不出原因。现在：
 
 ```
-EVT,MOVE,FK_FAIL,x=<原始解x>,y=<原始解y>
+EVT,MOVE,FK_FAIL
 MOVE_FAULT,...
-FK,len_err=-2.34,-2.09,-2.24,-2.58 mm
+MOVE_YAW,actual=?,target=30.00,err=?
+FK,reference=LAST_VALID,len_err=-2.34,-2.09,-2.24,-2.58 mm
 ```
 
-`len_err` 是每路"实测绳长 − 模型反解绳长"：四路同向且接近 → 弹性/形变（属正常）；方向相反或单路突出 → 断线、方向符号或几何配置问题。
+`LAST_VALID`明确表示每路“当前观测绳长−最后有效位姿的模型绳长”，不是失败求解所得残差；无可用基准时输出 `FK,reference=UNAVAILABLE,len_err=?`。START的FK_FAIL也附此行。事件不附伪造的x=0/y=0，无法确定的实际yaw/误差用`?`。残差模式可辅助检查参考、弹性或方向问题，但不能仅凭同向残差判定机械正常。
 
 **改动三：一阶柔度补偿（可选，需标定）**
 
@@ -209,18 +214,18 @@ len = 编码器换算值 + c_i · (Load − Load_ZERO)
 - 单路补偿限幅 `SERVO_COMPLIANCE_MAX_MM`（默认 8 mm），标定错误不会把坐标带飞；
 - 默认关闭（系数为 0），行为与改动前一致。
 
-补偿打开后，`MOVE` 张紧带来的 Load 抬升不会再表现为模型不自洽，DIAG 里的 z 也会回到球面附近。
+柔度补偿仍在当前绳长换算中保留，但默认关闭；系数需要机械约束与实测标定，不能保证打开后就能消除模型失配或恢复真实yaw。
 
 **标定 `c_i` 的方法**
 
 柔度 = "负载每增加 1 count，绳长读数少多少毫米"。可以在平台基本不动的情况下测得：
 
-1. 进入 `START`，等四路停稳（`DIAG` 里 `speed≈0, moving=0`）；
+1. 在INIT中使用夹具约束实际位姿，按原流程开所需转矩并建立ZERO；START不允许JOG，不能按旧记录在START下点动；
 2. 对某一路 `JOG <id> 20` 连续收 5~10 次，每次等停稳后再发；
 3. 记录该路 `S,pos` 与 `S,load`：`c_i ≈ (Δpos / K) / Δload`（Δpos 用 counts，K=72.433 counts/mm）；
 4. 四路分别测，取各自的值填入 `SERVO_COMPLIANCE_MM_PER_LOAD`。
 
-用上次的故障数据估算：Load 相对基准高约 60~80，绳长短了约 2.3 mm → `c ≈ 0.03 mm/count`。先按这个量级填，再用新的 `FK,len_err` 微调：**补偿合适时 `len_err` 应接近 0 且四路一致**。
+用上次的故障数据估算：Load 相对基准高约 60~80，绳长短了约 2.3 mm → `c ≈ 0.03 mm/count`。该量级仅为历史估算，不直接回填当前三自由度模型；需在已知位姿约束下重新测量，结合标明reference的FK诊断核对：**补偿合适时 `len_err` 应接近 0 且四路一致**。
 
 > 如果标定后 `len_err` 变成"张紧步数越多越偏"，说明该系数偏小；如果反向偏正，说明偏大。
 
@@ -233,14 +238,14 @@ len = 编码器换算值 + c_i · (Load − Load_ZERO)
 | `EVT,MOVE,REJECTED,reason=...` | 开始执行前被拒绝，未动作，后台补紧不受影响 |
 | `EVT,MOVE,NO_FEEDBACK` | 连续丢包超时，按通信故障中止（不是机械超时） |
 | `EVT,MOVE,LANDING_FAIL,dx=,dy=` | 到达并张紧后落点超差（已尝试纠正） |
-| `EVT,MOVE,FK_FAIL,x=,y=` | 正解不成立（四路彼此不一致），随后 `FK,len_err=` 给出每路残差 |
+| `EVT,MOVE,FK_FAIL` | 联合正解无效；FK行明确LAST_VALID或UNAVAILABLE，不报告伪造坐标 |
 | `EVT,JOG,TIMEOUT,id=` | JOG/PAIR 超过预算 |
 | `ERR,JOG,WRITE_FAIL,id=` | 写目标无应答（不再是 `OUT_OF_RANGE`） |
 | `EVT,ZERO,PRESET_MISMATCH,mask=` | 上电反馈与预设计数不一致 |
 
 语义变化：
 
-- `EVT,MOVE,OVERLOAD` 现在只在**到位后 Load 达到硬上限**（默认 200）或**未到位时受阻**时出现，到位后的普通保持张力不再触发。
+- 当前MOVE/START在静稳后按硬上限200、连续3个有效样本判过载；后台HOLD按120。普通APPROACHING先要求全部到位，不能把辅助判据中的未到位120分支描述成主流程的运动中保护。
 - `EVT,MOVE,CHECK_FAIL` 不再用于落点超差（改为 `LANDING_FAIL`），仍用于张紧行程不足（`last=TENSION_LIMIT`）。
 - `EVT,STALL` 的 ID 是实际堵转通道。
 
@@ -257,7 +262,10 @@ len = 编码器换算值 + c_i · (Load − Load_ZERO)
 | `SERVO_STALL_MOVE_TOL_COUNTS` | 3 | 单拍"无位移"上限；机械回差大时上调 |
 | `MOVE_LANDING_RETRY_MM` | 12 | 可纠正的落点残差上限 |
 | `ZERO_PRESET_VERIFY_COUNTS` | 2048 | 预设一致性窗口 |
-| `FWD_KIN_COMMON_MODE_MM` | 4.0 | 允许的四路同向绳长偏差；Load 常到 150+ 时可上调 |
+| `FWD_KIN_COMMON_MODE_MM` | 4.0 | 仅旧二维模型历史参数，当前控制器不使用 |
+| `YAW_FK_RESIDUAL_MM` | 4.0 mm | 当前联合正解每路剩余残差上限 |
+| `YAW_DONE_TOL_DEG` / `YAW_MAX_DEG_PER_S` | 4° / 30°/s | yaw终点容差与规划速度上限 |
+| `POSE_CORRECTION_MAX_PASSES` | 2 | MOVE/HOLD位姿纠正次数上限 |
 | `SERVO_COMPLIANCE_MM_PER_LOAD` | 0 | 每路柔度 mm/count，标定见 3.14 |
 
 建议的标定顺序：先用 `DIAG` 记录一批静止保持 Load（确认 `MOVE_LOAD_HARD_ABORT` 有余量），再记录 JOG 时的位移/负载曲线（确认堵转参数），最后看 `BUS,errors` 决定总线超时和丢包容忍。
@@ -269,7 +277,7 @@ pio run -e esp32s3_n8r8
 pio test -e native
 ```
 
-本次改动后：固件编译通过；native 单测 102 项全部通过（原 `test_move_aux` 有一项因阈值漂移一直失败，已随 3.13 修复）。
+历史记录：2026-11-29二维加固曾记录固件编译及102项native测试通过，不能作为当前XY+yaw版本的验证结果。当前版本须重新运行以上检查，以及 `python -m unittest discover -s reference/kinematics/xy_yaw_model -p test_model.py`；实际结果以本次测试输出为准。
 
 新增/改写的单元测试：
 

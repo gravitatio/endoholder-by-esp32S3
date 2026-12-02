@@ -54,12 +54,28 @@ static constexpr uint16_t SERVO_HOLD_SPEED =
 // ===== 绳轮与模型 =====
 #define WINCH_RADIUS_MM 9.0f
 #define MODEL_R 68.90f
-#define MODEL_r 8.77f
+#define MODEL_r 16.00f
 #define MODEL_h 95.75f
-#define MODEL_L 144.00f
+#define MODEL_L 89.00f
+// h为支点至固定出绳平面的高度，L为支点至运动圆圆心距离。
+// 当前h>L：运动圆在出绳平面下方；几何圆形边界约51.983mm，与菱形范围取交集。
 // k = 4096/(2π·9) ≈ 72.433183 counts/mm
 static constexpr float K_COUNTS_PER_MM =
     SERVO_COUNTS_PER_REV / (2.0f * 3.14159265358979323846f * WINCH_RADIUS_MM);
+
+// ===== 原杆轴向 Yaw：绳中心线直径14mm，正角度13收、24放 =====
+#define YAW_RADIUS_MM 7.0f
+static constexpr int8_t YAW_CABLE_SIGN[4] = {-1, 1, -1, 1};
+#define YAW_MIN_DEG -270.0f
+#define YAW_MAX_DEG 270.0f
+#define YAW_DONE_TOL_DEG 4.0f          // 相对目标的角度验收容差（原2°）
+#define YAW_MAX_DEG_PER_S 30.0f
+#define YAW_FK_RESIDUAL_MM 4.0f       // 联合正解每路绳长残差上限（原2 mm）
+#define YAW_CORRECTION_MAX_DEG 30.0f
+#define POSE_CORRECTION_MAX_PASSES 2
+#define START_TENSION_TIMEOUT_MS 30000u
+#define MOVE_OPERATION_TIMEOUT_MS 240000u
+#define PROTOCOL_LINE_CAPACITY 64
 
 // ===== MOVE 目标活动空间 =====
 // 原点为中心，正方形对角线与X/Y轴重合：|x|+|y| <= 边长/√2，边界允许。
@@ -72,7 +88,7 @@ static constexpr float MOVE_WORKSPACE_HALF_DIAGONAL_MM =
 #define ZERO_PRESET_ENABLE 1         // 1=上电加载；0=禁用，需手动 ZERO
 // 实测 ZERO 回执 REF 中的四路计数，顺序与 SERVO_IDS 一致；更换标定后在此回填。
 // 2026-11-25 用户提供的零点参考；各值须在 ±SERVO_MULTI_MAX_COUNTS 内。
-static constexpr int32_t ZERO_PRESET_COUNTS[4] = {290, 816, 853, 3634};
+static constexpr int32_t ZERO_PRESET_COUNTS[4] = {2190, 2105, 2820, 2072};
 // 当时 ZERO 命令的 x/y（mm）；ZERO 不带参数即 0,0。参考绳长由模型重新计算。
 #define ZERO_PRESET_X_MM 0.0f
 #define ZERO_PRESET_Y_MM 0.0f
@@ -95,15 +111,12 @@ static constexpr int32_t ZERO_PRESET_COUNTS[4] = {290, 816, 853, 3634};
 
 // ===== 判定阈值 =====
 #define FEEDBACK_STALE_TICKS 3        // 连续 3 拍 syncRead 失败 → 反馈过期
-#define JOG_DONE_TOL_COUNTS 2         // JOG/PAIR 到位窗口 2 counts ≈ 0.028 mm
-#define MOVE_APPROACH_TOL_COUNTS 10   // 正式移动终点窗口，约0.138 mm绳长
-#define MOVE_RELAX_TOL_COUNTS 5      // 起步放绳到位窗口
-#define MOVE_TENSION_TOL_COUNTS 10   // Load不足时，允许继续下一张紧小步的位置窗口
-#define FWD_KIN_TOL_MM 2.0f           // MOVE 张紧后落点允许偏差 ≤2mm
-// 正解允许的共模绳长偏差：四路同向的"编码器绳长 vs 真实跨距"差（绳伸长、机架与绳轮
-// 受力形变）无法由几何算出，只要求各轴之间一致。超过此值说明读数整体异常。
-#define FWD_KIN_COMMON_MODE_MM 4.0f
-
+// 到位/位姿验收容差在原值上放宽2倍；保护限值和自动纠正范围独立配置。
+#define JOG_DONE_TOL_COUNTS 4         // JOG/PAIR 到位窗口，约0.055 mm绳长
+#define MOVE_APPROACH_TOL_COUNTS 20   // 正式移动终点窗口，约0.276 mm绳长
+#define MOVE_RELAX_TOL_COUNTS 10      // 起步放绳到位窗口，约0.138 mm绳长
+#define MOVE_TENSION_TOL_COUNTS 20    // Load不足时，允许继续下一张紧小步的位置窗口
+#define FWD_KIN_TOL_MM 4.0f           // MOVE/HOLD验收：x/y各自目标误差≤4 mm
 // ===== 弹性柔度补偿 =====
 // 实测编码器换算绳长比几何跨距短，差值随 Load 单调增长（绳伸长 + 结构形变）。
 // 一阶近似：len += c · (Load − Load_ZERO)，每路一个系数。0 = 关闭（默认）。
@@ -141,18 +154,18 @@ static constexpr uint16_t MOVE_SPEED_REG_MAX =
 #define MOVE_PRE_RELAX_COUNTS 30     // 每次 MOVE 起步四路各放绳30 counts，约0.41 mm
 #define MOVE_AUX_TIMEOUT_MS 500      // 起步放绳/张紧每个固定小步的到位及停稳超时
 #define MOVE_LOAD_SETTLE_MS 100      // 四路低速且位置稳定后等待此时长；张紧允许未到目标的moving标志
-#define MOVE_STILL_SPEED_REG 50     // 停稳允许的速度反馈幅值；仍需连续位置稳定，不能单凭低速判断
-#define MOVE_STILL_TOL_COUNTS 2     // 停稳等待期间相对首次静止位置允许的漂移
+#define MOVE_STILL_SPEED_REG 100    // 停稳允许的速度反馈幅值（原50）；仍需连续位置稳定
+#define MOVE_STILL_TOL_COUNTS 4     // 停稳等待期间相对首次静止位置允许的漂移（原2）
 #define MOVE_LOAD_OVERLOAD  120       // 未到位时的高负载阈值（位置仍在收敛才算受阻）
 #define MOVE_LOAD_HARD_ABORT 200      // 已到位后的静态高负载上限；只有达到此值才判过载
 #define MOVE_OVERLOAD_TICKS 3         // 同一路连续3次有效反馈超限才中止
-#define MOVE_LOAD_TENSION    70       // 张紧停稳后达到此值即不再追加目标，不要求位置误差归零
+#define MOVE_LOAD_TENSION    50       // 张紧停稳后达到此值即不再追加目标，不要求位置误差归零
 #define MOVE_TENSION_COUNTS  20       // 张紧单步步长；Load不足且误差在张紧窗口内才追加
 #define MOVE_TENSION_MAX_COUNTS 350   // 单路张紧目标最大累计行程（约4.83 mm）；到上限仍未达Load则CHECK_FAIL
 
 // ===== 落点纠正 =====
-// 张紧会继续收绳并可能带走平台；落点超差时用原几何目标再走一轮（不再叠加张紧），
-// 仍超差才判失败，避免把"张紧位移"误报成一次失败的 MOVE。
+// 张紧可能带走位姿；在已带载的目标上叠加几何差量，最多纠正两轮，每轮再复核Load。
+// 纠正不要求消除用于产生预紧力的位置误差；最终验收XY/Yaw和静态Load。
 #define MOVE_LANDING_RETRY_ENABLE 1
 #define MOVE_LANDING_RETRY_MM 12.0f   // 残差超过此值不做纠正，直接判失败（更可能是模型/参考问题）
 

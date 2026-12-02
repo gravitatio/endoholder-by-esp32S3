@@ -17,6 +17,8 @@ const char* moveRejectName(MoveRejectReason reason) {
     case MoveRejectReason::NO_FEEDBACK:   return "NO_FEEDBACK";
     case MoveRejectReason::GEOMETRY:      return "OUT_OF_GEOM";
     case MoveRejectReason::RANGE:         return "OUT_OF_RANGE";
+    case MoveRejectReason::NOT_READY: return "NOT_READY";
+    case MoveRejectReason::YAW_RANGE: return "YAW_RANGE";
     case MoveRejectReason::RELAX_LIMIT:   return "RELAX_LIMIT";
     default:                              return "UNKNOWN";
     }
@@ -25,6 +27,25 @@ const char* moveRejectName(MoveRejectReason reason) {
 size_t eventLine(char* out, size_t cap, const EventMsg& e) {
     // 仅 MOVE/STALL 类通用事件；PING_DONE/ZERO_DONE/DIAG_READY/MODE_* 由 Core0 自定义回显
     switch (e.type) {
+    case Event::START_FAILED: {
+        const char* reason="CHECK_FAIL";
+        switch((StartFailure)e.a) {
+        case StartFailure::ABORTED: reason="ABORTED"; break;
+        case StartFailure::BUSY: reason="BUSY"; break;
+        case StartFailure::NOT_ZEROED: reason="NOT_ZEROED"; break;
+        case StartFailure::NO_MULTITURN: reason="NO_MULTITURN"; break;
+        case StartFailure::NO_FEEDBACK: reason="NO_FEEDBACK"; break;
+        case StartFailure::WRITE_FAIL: reason="WRITE_FAIL"; break;
+        case StartFailure::TIMEOUT: reason="TIMEOUT"; break;
+        case StartFailure::OVERLOAD: reason="OVERLOAD"; break;
+        case StartFailure::FK_FAIL: reason="FK_FAIL"; break;
+        case StartFailure::INVALID_GEOMETRY: reason="INVALID_GEOMETRY"; break;
+        default: break;
+        }
+        return std::snprintf(out,cap,"ERR,START,%s",reason);
+    }
+    case Event::HOLD_POSE_FAIL:
+        return std::snprintf(out,cap,"EVT,HOLD,POSE_FAIL");
     case Event::STALL:
         return std::snprintf(out, cap, "EVT,STALL,%ld", (long)e.a);
     case Event::MOVE_DONE:
@@ -45,9 +66,7 @@ size_t eventLine(char* out, size_t cap, const EventMsg& e) {
         return std::snprintf(out, cap, "EVT,MOVE,LANDING_FAIL,dx=%ld,dy=%ld",
                              (long)e.a, (long)e.pos);
     case Event::MOVE_FK_FAIL:
-        // a/pos 为原始正解 x/y（0.01 mm），四路残差见随后的 FK 行
-        return std::snprintf(out, cap, "EVT,MOVE,FK_FAIL,x=%ld,y=%ld",
-                             (long)e.a, (long)e.pos);
+        return std::snprintf(out, cap, "EVT,MOVE,FK_FAIL");
     case Event::MOVE_RANGE:
         return std::snprintf(out, cap, "%s", workspace::MOVE_RANGE_ERROR);
     case Event::HOLD_STARTED:
@@ -78,7 +97,7 @@ size_t helpText(char* out, size_t cap) {
         "JOG <id> <delta>    单路点动 正=收绳 (STANDBY/INIT)\r\n"
         "PAIR <first> <delta> 对边点动 正=收绳 first=1|2 (STANDBY/INIT)\r\n"
         "TORQUE <id|all> <0|1> 转矩开关 (INIT)\r\n"
-        "MOVE <x> <y>        平台运动 mm (START, 需已ZERO)\r\n"
+        "MOVE <x> <y> <yaw>   mm,mm,deg; yaw=-270..270 (START张紧完成后)\r\n"
         "MOVE范围           |x|+|y|<=%.2f/sqrt(2) mm\r\n"
         "FEED <steps>        进给 500steps/s 0=连续\r\n"
         "STOP                停步进+舵机，关闭自动补紧\r\n"

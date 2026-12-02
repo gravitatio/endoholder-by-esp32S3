@@ -3,6 +3,8 @@
 // 断言纪律：本项目 Unity 默认 UNITY_EXCLUDE_DOUBLE → 浮点比较一律显式 TEST_ASSERT_TRUE。
 
 #include <unity.h>
+#include <initializer_list>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -223,9 +225,9 @@ static void test_move_workspace_boundary_is_inclusive_and_rejects_outside(void) 
         for (float sy : signs) {
             TEST_ASSERT_FALSE(workspace::contains(sx * radius / 2.0f, sy * halfOuter));
             char line[64];
-            std::snprintf(line, sizeof(line), "MOVE %.9g %.9g", sx * radius / 2.0f, sy * radius / 2.0f);
+            std::snprintf(line, sizeof(line), "MOVE %.9g %.9g 0", sx * radius / 2.0f, sy * radius / 2.0f);
             TEST_ASSERT_EQUAL_INT((int)ParseOutcome::QUEUE, (int)parseLine(line, Mode::START).outcome);
-            std::snprintf(line, sizeof(line), "MOVE %.9g %.9g", sx * radius / 2.0f, sy * halfOuter);
+            std::snprintf(line, sizeof(line), "MOVE %.9g %.9g 0", sx * radius / 2.0f, sy * halfOuter);
             const ParseResult rejected = parseLine(line, Mode::START);
             TEST_ASSERT_EQUAL_INT((int)ParseOutcome::ERROR, (int)rejected.outcome);
             TEST_ASSERT_EQUAL_STRING("ERR,MOVE,OUT_OF_RANGE,运动范围超限", rejected.text);
@@ -234,9 +236,9 @@ static void test_move_workspace_boundary_is_inclusive_and_rejects_outside(void) 
 }
 
 static void test_move_workspace_rejection_never_queues_a_move(void) {
-    const char* commands[] = {"MOVE 35 35", "MOVE -35 35", "MOVE 35 -35", "MOVE -35 -35",
-                              "MOVE 80 0", "MOVE nan 0",
-                              "MOVE 0 inf", "MOVE -inf 0", "MOVE 1e100 0"};
+    const char* commands[] = {"MOVE 35 35 0", "MOVE -35 35 0", "MOVE 35 -35 0", "MOVE -35 -35 0",
+                              "MOVE 80 0 0", "MOVE nan 0 0",
+                              "MOVE 0 inf 0", "MOVE -inf 0 0", "MOVE 1e100 0 0"};
     for (const char* command : commands) {
         const ParseResult r = parseLine(command, Mode::START);
         TEST_ASSERT_EQUAL_INT((int)ParseOutcome::ERROR, (int)r.outcome);
@@ -244,31 +246,32 @@ static void test_move_workspace_rejection_never_queues_a_move(void) {
         TEST_ASSERT_EQUAL_STRING("ERR,MOVE,OUT_OF_RANGE,运动范围超限", r.text);
     }
     char outsideAxis[64];
-    std::snprintf(outsideAxis, sizeof(outsideAxis), "MOVE %.9g 0",
+    std::snprintf(outsideAxis, sizeof(outsideAxis), "MOVE %.9g 0 0",
                   (double)(MOVE_WORKSPACE_HALF_DIAGONAL_MM + 1.0f));
     const ParseResult outside = parseLine(outsideAxis, Mode::START);
     TEST_ASSERT_EQUAL_INT((int)ParseOutcome::ERROR, (int)outside.outcome);
     TEST_ASSERT_EQUAL_STRING("ERR,MOVE,OUT_OF_RANGE,运动范围超限", outside.text);
     TEST_ASSERT_FALSE(workspace::contains(std::numeric_limits<float>::quiet_NaN(), 0.0f));
     TEST_ASSERT_FALSE(workspace::contains(0.0f, std::numeric_limits<float>::infinity()));
-    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 35 35", Mode::STANDBY).text);
-    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,PARSE", parseLine("MOVE 35 bad", Mode::START).text);
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 35 35 0", Mode::STANDBY).text);
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,PARSE", parseLine("MOVE 35 bad 0", Mode::START).text);
 }
 
 static void test_move_parse(void) {
-    ParseResult r = parseLine("MOVE 20 10", Mode::START);
+    ParseResult r = parseLine("MOVE 20 10 15", Mode::START);
     TEST_ASSERT_EQUAL_INT((int)ParseOutcome::QUEUE, (int)r.outcome);
     TEST_ASSERT_EQUAL_INT((int)Cmd::MOVE, (int)r.cmd.type);
     TEST_ASSERT_TRUE(std::fabs(r.cmd.x - 20.0f) < 1e-6f);
     TEST_ASSERT_TRUE(std::fabs(r.cmd.y - 10.0f) < 1e-6f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-6f, 15.0f, r.cmd.yaw);
 
-    r = parseLine("MOVE -5.5 2.25", Mode::START);
+    r = parseLine("MOVE -5.5 2.25 0", Mode::START);
     TEST_ASSERT_TRUE(std::fabs(r.cmd.x + 5.5f) < 1e-6f);
     TEST_ASSERT_TRUE(std::fabs(r.cmd.y - 2.25f) < 1e-6f);
 
     r = parseLine("MOVE 20", Mode::START);
     TEST_ASSERT_EQUAL_STRING("ERR,MOVE,PARSE", r.text);
-    r = parseLine("MOVE a b", Mode::START);
+    r = parseLine("MOVE a b 0", Mode::START);
     TEST_ASSERT_EQUAL_STRING("ERR,MOVE,PARSE", r.text);
 }
 
@@ -291,9 +294,9 @@ static void test_stop_diag(void) {
 
 static void test_mode_permissions(void) {
     // MOVE 仅 START
-    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 1 1", Mode::STANDBY).text);
-    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 1 1", Mode::INIT).text);
-    TEST_ASSERT_EQUAL_STRING("ERR,DEBUG",    parseLine("MOVE 1 1", Mode::DEBUG).text);
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 1 1 0", Mode::STANDBY).text);
+    TEST_ASSERT_EQUAL_STRING("ERR,MOVE,MODE", parseLine("MOVE 1 1 0", Mode::INIT).text);
+    TEST_ASSERT_EQUAL_STRING("ERR,DEBUG",    parseLine("MOVE 1 1 0", Mode::DEBUG).text);
     // JOG/PAIR 仅 STANDBY/INIT
     TEST_ASSERT_EQUAL_STRING("ERR,JOG,MODE",  parseLine("JOG 1 10", Mode::START).text);
     TEST_ASSERT_EQUAL_STRING("ERR,PAIR,MODE", parseLine("PAIR 1 10", Mode::START).text);
@@ -335,8 +338,29 @@ static void test_whitespace_tokens(void) {
     TEST_ASSERT_EQUAL_INT(2, r.cmd.id);
 }
 
+
+static void test_move_requires_explicit_yaw_and_exact_arity() {
+    for (const char* cmd : {"MOVE 1 2", "MOVE 1 2 3 4", "MOVE 1 2 3 4 5", "MOVE 1 2 bad"}) {
+        TEST_ASSERT_EQUAL_STRING("ERR,MOVE,PARSE", parseLine(cmd, Mode::START).text);
+    }
+    TEST_ASSERT_EQUAL_STRING("ERR,UNKNOWN", parseLine("MOVE3 1 2 3", Mode::START).text);
+    TEST_ASSERT_EQUAL_INT((int)ParseOutcome::QUEUE, (int)parseLine("MOVE 1 2 270", Mode::START).outcome);
+    TEST_ASSERT_EQUAL_INT((int)ParseOutcome::QUEUE, (int)parseLine("MOVE 1 2 -270", Mode::START).outcome);
+    for (const char* cmd : {"MOVE 1 2 270.01", "MOVE 1 2 -270.01", "MOVE 1 2 nan", "MOVE 1 2 inf", "MOVE 1 2 1e99"})
+        TEST_ASSERT_EQUAL_STRING("ERR,MOVE,YAW_RANGE", parseLine(cmd, Mode::START).text);
+}
+static void test_overlong_line_is_rejected_not_truncated() {
+    char line[100];
+    std::memset(line, ' ', sizeof(line));
+    std::memcpy(line, "MOVE 1 2 3", 10);
+    line[sizeof(line)-1] = 0;
+    TEST_ASSERT_EQUAL_STRING("ERR,LINE_TOO_LONG", parseLine(line, Mode::START).text);
+}
+
 int main(int argc, char** argv) {
     UNITY_BEGIN();
+    RUN_TEST(test_move_requires_explicit_yaw_and_exact_arity);
+    RUN_TEST(test_overlong_line_is_rejected_not_truncated);
     RUN_TEST(test_help_and_status_removed);
     RUN_TEST(test_feed_parse);
     RUN_TEST(test_ping_bounds);

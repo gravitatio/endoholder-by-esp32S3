@@ -21,11 +21,19 @@ enum class MoveWaitReason : uint8_t { NONE = 0, FEEDBACK, POSITION, MOVING, SETT
 
 // MOVE 在真正开始执行前被拒绝的原因（与执行中失败区分，避免命令像丢了一样）。
 enum class MoveRejectReason : uint8_t {
-    NONE = 0, MODE, BUSY, NOT_ZEROED, NO_MULTITURN, NO_FEEDBACK, GEOMETRY, RANGE, RELAX_LIMIT
+    NONE = 0, MODE, BUSY, NOT_ZEROED, NO_MULTITURN, NO_FEEDBACK, GEOMETRY, RANGE, RELAX_LIMIT, NOT_READY, YAW_RANGE
+};
+
+enum class StartFailure : uint8_t {
+    ABORTED, BUSY, NOT_ZEROED, NO_MULTITURN, NO_FEEDBACK, WRITE_FAIL,
+    TIMEOUT, OVERLOAD, CHECK_FAIL, FK_FAIL, INVALID_GEOMETRY
 };
 
 // 随故障事件传递的当拍快照；停止后 Load/位置会变，不能用后续 DIAG 代替。
 struct MoveFaultSnapshot {
+    float yawActual;
+    float yawTarget;
+    bool yawValid;
     MovePhase phase;
     MoveWaitStep waitStep;
     MoveWaitReason lastWaitReason;
@@ -39,7 +47,8 @@ struct MoveFaultSnapshot {
     int16_t speed[4];
     uint8_t moving[4];
     uint8_t freshMask;
-    int16_t lenResidual[4]; // 正解失败时每路 "实测绳长 − 模型反解绳长"，0.01 mm
+    bool residualValid;
+    float lenResidual[4]; // 实测等效绳长 − 最后一次有效位姿反解绳长，mm
 };
 
 // Core0→Core1 命令（cmdQueue 载荷；HELP/FEED 为 Core0 自服务、不进队列）
@@ -52,7 +61,7 @@ enum class Cmd : uint8_t {
     JOG,          // id 1..4, delta 正=收绳
     PAIR,         // first_id∈{1,2}, delta 正=收绳
     TORQUE,       // id 1..4 或 0=all; a=0/1
-    MOVE,         // x,y mm
+    MOVE,         // x,y mm, yaw degrees
     STOP,
     MODE_CHANGE,  // mode
     DIAG_COLLECT,
@@ -62,12 +71,14 @@ enum class Cmd : uint8_t {
 enum class Event : uint8_t {
     NONE = 0,
     MOVE_DONE,
+    START_FAILED,
+    HOLD_POSE_FAIL,
     MOVE_TIMEOUT,
     MOVE_CHECK_FAIL,
     STALL,             // a=舵机 id
     MODE_DEBUG_READY,
     MODE_STANDBY_READY,
-    ZERO_DONE,         // a=0 成功 / -1 几何失败 / -2 无反馈 / -3 多圈模式不可用
+    ZERO_DONE,         // a=0 成功 / -1 几何失败 / -2 无反馈 / -3 非多圈 / -4 模型参数无效
     DIAG_READY,
     PING_DONE,         // a=四路在位掩码（bit0..3 = ID 1..4）
     JOG_NO_FB,         // JOG/PAIR 时无新鲜反馈，未执行

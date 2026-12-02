@@ -16,10 +16,13 @@
 #include <Arduino.h>
 #include <SCServo.h>
 #include "project_config.h"
+#include "servo_feedback.h"
 
 class ServoBus {
 public:
     bool init();       // Serial1 + syncRead + Ping + 多圈模式检测/启用；返回四路全通
+    bool initRealtime(); // Read-only configuration check; no EPROM changes.
+    bool realtimeConfigOk() const { return realtimeConfigOk_; }
     void shutdown();   // 释放 syncRead 缓冲并结束 Serial1（DEBUG 透传前调用）
 
     bool ping(uint8_t id);
@@ -48,6 +51,10 @@ public:
     bool writePos(uint8_t id, int16_t pos, uint16_t speed);
     bool syncWritePos(const int16_t pos[4], uint16_t speed);           // 四路同包广播（同速）
     bool syncWritePos(const int16_t pos[4], const uint16_t speed[4]);  // 四路同包广播（逐路配速，同 T 到位）
+    bool syncWritePos(const int16_t pos[4], const uint16_t speed[4], const uint8_t acceleration[4]);
+    ServoSample samples[4];
+    uint64_t sample_us[4]={};
+    uint8_t phase[4]={},mode[4]={};
 
     // 诊断计数
     uint32_t busErrors() const { return busErrors_; }
@@ -58,6 +65,8 @@ public:
     uint8_t moving[4]; // 地址66：0=到达目标且停止，1=移动中
 
 private:
+    bool initialize(bool configure);
+    bool realtimeConfigOk_=false;
     uint8_t syncReadBlock(int16_t pos[4], int16_t ld[4], int16_t speed[4], uint8_t moving[4]);
     bool enableMultiTurnOne(uint8_t id);
     bool multiTurnActiveOne(uint8_t id);

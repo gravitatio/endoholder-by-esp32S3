@@ -189,6 +189,50 @@ void test_invalid_lengths_rejected() {
     TEST_ASSERT_FALSE(m.forward(len, 1e-4f, out));
 }
 
+void test_below_base_geometry_matches_vectors_and_roundtrips() {
+    const kin::Model below(68.9f,16.0f,95.75f,89.0f);
+    TEST_ASSERT_TRUE(below.valid());
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f,51.983243f,below.rhoMax());
+    for (int ir=0;ir<=10;++ir) for (int a=0;a<24;++a) {
+        const float rho=below.rhoMax()*ir/10*0.9999f;
+        const float x=rho*std::cos(a*PI/12), y=rho*std::sin(a*PI/12);
+        float lengths[4]; double direct[4]; kin::Vec3 recovered;
+        TEST_ASSERT_TRUE(below.inverse(x,y,lengths));
+        vectorLengthsD(x,y,direct,68.9,16.0,95.75,89.0);
+        for(int i=0;i<4;++i) TEST_ASSERT_FLOAT_WITHIN(0.0001f,direct[i],lengths[i]);
+        TEST_ASSERT_TRUE(below.forward(lengths,0.0002f,recovered));
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f,x,recovered.x);
+        TEST_ASSERT_FLOAT_WITHIN(0.0001f,y,recovered.y);
+    }
+}
+
+void test_below_base_near_plane_stops_before_first_crossing() {
+    const kin::Model below(68.9f,16.0f,89.5f,89.0f);
+    TEST_ASSERT_TRUE(below.valid());
+    const float angle=below.thetaMax();
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f,1.9814523f,angle*180/PI);
+    TEST_ASSERT_FLOAT_WITHIN(0.0001f,89.5f,89*std::cos(angle)+16*std::sin(angle));
+    float lengths[4];
+    TEST_ASSERT_FALSE(below.inverse(below.rhoMax()+0.01f,0,lengths));
+    TEST_ASSERT_TRUE(89*std::cos(angle+0.001f)+16*std::sin(angle+0.001f)>89.5f);
+    const kin::Model tangent(68.9f,16.0f,std::hypot(89.0f,16.0f),89.0f);
+    TEST_ASSERT_TRUE(tangent.rhoMax()>40); // touching without crossing creates no forbidden band
+}
+
+void test_invalid_geometry_never_creates_a_valid_zero_length() {
+    const kin::Model invalid[]={kin::Model(68.9f,16,89,89),kin::Model(68.9f,16,95.75f,INFINITY),
+        kin::Model(68.9f,16,NAN,89),kin::Model(1,2,95,144),kin::Model(60,15,400,100)};
+    for(const auto& bad:invalid) {
+        TEST_ASSERT_FALSE(bad.valid());
+        float lengths[4]={1,2,3,4}; const float saved[4]={1,2,3,4};
+        kin::Vec3 point{1,2,3};
+        TEST_ASSERT_FALSE(bad.inverse(0,0,lengths));
+        TEST_ASSERT_EQUAL_FLOAT_ARRAY(saved,lengths,4);
+        TEST_ASSERT_FALSE(bad.center(0,0,point));
+        TEST_ASSERT_EQUAL_FLOAT(3,point.z);
+    }
+}
+
 } // namespace
 
 void setUp(void) {}
@@ -208,5 +252,8 @@ int main(int argc, char** argv) {
     RUN_TEST(test_forward_tolerant_accepts_common_mode_offset);
     RUN_TEST(test_forward_tolerant_still_rejects_single_axis_error);
     RUN_TEST(test_invalid_lengths_rejected);
+    RUN_TEST(test_below_base_geometry_matches_vectors_and_roundtrips);
+    RUN_TEST(test_below_base_near_plane_stops_before_first_crossing);
+    RUN_TEST(test_invalid_geometry_never_creates_a_valid_zero_length);
     return UNITY_END();
 }

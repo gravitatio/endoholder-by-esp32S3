@@ -1,0 +1,49 @@
+{
+  "port": "COM16",
+  "baud": 115200,
+  "servos": [
+    {
+      "id": 1,
+      "phase18": 125,
+      "min_speed83": 1,
+      "max_speed84": 250,
+      "max_rpm_by_table": 183.0,
+      "reply_phase": "ffff0103007d7e",
+      "reply_limits": "ffff01040001faff"
+    },
+    {
+      "id": 2,
+      "phase18": 125,
+      "min_speed83": 1,
+      "max_speed84": 250,
+      "max_rpm_by_table": 183.0,
+      "reply_phase": "ffff0203007d7d",
+      "reply_limits": "ffff02040001fafe"
+    },
+    {
+      "id": 3,
+      "phase18": 125,
+      "min_speed83": 1,
+      "max_speed84": 250,
+      "max_rpm_by_table": 183.0,
+      "reply_phase": "ffff0303007d7c",
+      "reply_limits": "ffff03040001fafd"
+    },
+    {
+      "id": 4,
+      "phase18": 125,
+      "min_speed83": 1,
+      "max_speed84": 250,
+      "max_rpm_by_table": 183.0,
+      "reply_phase": "ffff0403007d7b",
+      "reply_limits": "ffff04040001fafc"
+    }
+  ],
+  "events": [
+    "INFO,2000000010,proto=2,boot=3330442489,session=0,state=IDLE,cap=TARGET|CAL_GET|PARAM|DEBUG|FEED|TORQUE|HB|STOP",
+    "ACK,2000000011,DEBUG,ACCEPTED",
+    "EVT,2000000011,DEBUG_READY",
+    "EVT,0,DEBUG_EXITED",
+    "INFO,2000000012,proto=2,boot=3330442489,session=0,state=DEBUG,cap=TARGET|CAL_GET|PARAM|DEBUG|FEED|TORQUE|HB|STOP"
+  ]
+}

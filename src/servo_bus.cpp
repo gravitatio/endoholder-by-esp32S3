@@ -5,6 +5,7 @@
 
 #include "servo_bus.h"
 #include "device_math.h"
+#include <esp_timer.h>
 
 namespace {
 constexpr uint8_t  kSyncReadBytes = SMS_STS_MOVING - SMS_STS_PRESENT_POSITION_L + 1; // 56..66，含移动标志
@@ -14,6 +15,10 @@ constexpr uint8_t  kAllDecoded    = 0x0F;
 }
 
 bool ServoBus::init() {
+    return initialize(true);
+}
+bool ServoBus::initRealtime() { return initialize(false); }
+bool ServoBus::initialize(bool configure) {
     bus_.syncReadEnd(); // 防重复分配泄漏（重进 init 场景：退出 DEBUG）
     Serial1.end();
     Serial1.begin(SERVO_UART_BAUD, SERIAL_8N1, SERVO_UART_RX_PIN, SERVO_UART_TX_PIN);
@@ -28,6 +33,7 @@ bool ServoBus::init() {
         moving[i]   = 1; // 未获得有效反馈前，不声称已经停止
         bootPos_[i] = 0;
         haveEver_[i] = false;
+        samples[i]={}; sample_us[i]=0;
     }
     haveLastAll_ = false;
     failTicks_   = 0;
@@ -40,17 +46,26 @@ bool ServoBus::init() {
     // 多圈模式：检测并按需写 EPROM（地址 9/11 = 0），逐路读回校验，失败者置 0
     uint8_t mask = 0;
     for (int i = 0; i < kServoCount; ++i) {
-        bool mt = SERVO_MULTI_TURN_ENABLE ? enableMultiTurnOne(SERVO_IDS[i])
+        bool mt = configure && SERVO_MULTI_TURN_ENABLE ? enableMultiTurnOne(SERVO_IDS[i])
                                           : multiTurnActiveOne(SERVO_IDS[i]);
         if (mt) mask |= (uint8_t)(1u << i);
     }
     multiTurnMask_ = mask;
+    realtimeConfigOk_=mask==0x0F;
+    if (!configure) {
+        for (int i=0;i<4;++i) {
+            int ph=bus_.readByte(SERVO_IDS[i],18), md=bus_.readByte(SERVO_IDS[i],33);
+            phase[i]=uint8_t(ph); mode[i]=uint8_t(md);
+            // The speed conversion and winding conventions were established for 0x7D.
+            if (ph!=0x7D || md!=0) realtimeConfigOk_=false;
+        }
+    }
 
     // 上电位置快照（软限位参考）；失败保持 0，JOG 侧另有新鲜度检查
     if (syncFeedback()) {
         for (int i = 0; i < kServoCount; ++i) bootPos_[i] = pos[i];
     }
-    return ok == kServoCount;
+    return ok == kServoCount && (configure || realtimeConfigOk_);
 }
 
 void ServoBus::shutdown() {
@@ -151,6 +166,10 @@ bool ServoBus::syncWritePos(const int16_t p[4], uint16_t speed) {
 }
 
 bool ServoBus::syncWritePos(const int16_t p[4], const uint16_t speed[4]) {
+    const uint8_t acceleration[4]={SERVO_MOVE_ACC,SERVO_MOVE_ACC,SERVO_MOVE_ACC,SERVO_MOVE_ACC};
+    return syncWritePos(p,speed,acceleration);
+}
+bool ServoBus::syncWritePos(const int16_t p[4], const uint16_t speed[4], const uint8_t acceleration[4]) {
     u8  ids[kServoCount];
     s16 pos[kServoCount];
     u16 sp[kServoCount];
@@ -160,7 +179,7 @@ bool ServoBus::syncWritePos(const int16_t p[4], const uint16_t speed[4]) {
         ids[i] = SERVO_IDS[i];
         pos[i] = p[i];
         sp[i]  = speed[i];
-        ac[i]  = SERVO_MOVE_ACC;
+        ac[i]  = acceleration[i];
     }
     // 注意：SyncWritePosEx 会修改传入 Position[]（负数置方向位），故传副本
     bus_.SyncWritePosEx(ids, kServoCount, pos, sp, ac);
@@ -175,6 +194,8 @@ uint8_t ServoBus::syncReadBlock(int16_t pos[4], int16_t ld[4], int16_t speed[4],
     uint8_t mask = 0;
     for (int i = 0; i < kServoCount; ++i) {
         if (!bus_.syncReadPacketRx(ids[i], rx)) continue; // 该路无包/CRC 错
+        samples[i]=decodeServoFeedback(rx);
+        sample_us[i]=uint64_t(esp_timer_get_time());
         pos[i] = int16_t(bus_.syncReadRxPacketToWrod(0));      // 位置：原始 16 位（含 bit15）
         speed[i] = int16_t(bus_.syncReadRxPacketToWrod(15));   // 当前速度，bit15方向位
         int16_t l = int16_t(bus_.syncReadRxPacketToWrod(10));  // 负载，bit10 方向位

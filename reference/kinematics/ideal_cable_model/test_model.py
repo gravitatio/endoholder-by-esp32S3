@@ -39,6 +39,31 @@ class ModelTests(unittest.TestCase):
         for length in self.model.inverse(0, 0):
             self.assertAlmostEqual(length, expected, places=11)
 
+    def test_below_base_geometry_matches_independent_vectors(self):
+        from model import CableSphereModel
+        m=CableSphereModel(R=68.9,r=16,h=95.75,L=89)
+        self.assertAlmostEqual(m.rho_max,51.9832431366,places=8)
+        for ir in range(11):
+            for a in range(24):
+                rho=m.rho_max*ir/10*0.9999
+                x,y=rho*math.cos(a*math.pi/12),rho*math.sin(a*math.pi/12)
+                lengths=m.inverse(x,y)
+                direct=vector_lengths(x,y,R=m.R,r=m.r,h=m.h,L=m.L)
+                self.assertLess(max(abs(u-v) for u,v in zip(lengths,direct)),1e-9)
+                self.assertLess(math.dist(m.forward(lengths),m.center(x,y)),1e-9)
+                self.assertLess(m.L*math.cos(math.asin(rho/m.L))+m.r*rho/m.L,m.h)
+
+    def test_below_plane_boundary_and_invalid_geometry(self):
+        from model import CableSphereModel
+        m=CableSphereModel(R=68.9,r=16,h=89.5,L=89)
+        self.assertAlmostEqual(math.degrees(m.theta_max),1.9814522562,places=8)
+        self.assertAlmostEqual(m.L*math.cos(m.theta_max)+m.r*math.sin(m.theta_max),m.h,places=10)
+        with self.assertRaises(ValueError): m.inverse(m.rho_max+0.01,0)
+        tangent=CableSphereModel(R=68.9,r=16,h=math.hypot(89,16),L=89)
+        self.assertGreater(tangent.rho_max,40)
+        for kwargs in ({'L':95.75},{'L':math.inf},{'h':math.nan}, {'R':60,'r':15,'h':400,'L':100}):
+            with self.assertRaises(ValueError): CableSphereModel(**kwargs)
+
     def test_geometry_roundtrip_and_jacobian(self):
         rng = random.Random(20261113)
         worst_geometry = worst_roundtrip = worst_jacobian = 0.0

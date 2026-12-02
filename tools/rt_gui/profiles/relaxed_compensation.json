@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "values": {
+    "alpha_min": -4.0,
+    "alpha_max": 4.0,
+    "load_high": 180
+  }
+}

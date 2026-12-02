@@ -14,9 +14,10 @@ namespace pcore {
 struct CmdMsg {
     Cmd  type;
     Mode mode;
+    uint32_t modeSequence; // assigned by USB only for queued mode changes
     int  id;
     int32_t a;
-    float x, y;
+    float x, y, yaw; // MOVE yaw: degrees relative to completed START
 };
 
 enum class ParseOutcome : uint8_t { SELF, QUEUE, ERROR };
