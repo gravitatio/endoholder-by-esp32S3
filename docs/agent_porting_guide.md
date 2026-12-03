@@ -87,7 +87,7 @@ agent-project/
 5. **目标生命周期。** move_to 刷新至完成/超时，成功后继续终点保持以保留 RUN 中的停稳补偿，超时则 STOP；target_set 检查上游接收期限，过期禁止旧目标继续续命。用单调时钟，不能依赖语言模型调用间隔。Session.clear_target 不清 ManualSource 内的值，过期至少同时关闭发送并清待发目标，不能只调 clear_target。
 6. **参数事务。** 用 PARAM_SPECS、validate_param_relations 检查类型/范围、hot/stop 与关联关系；固件最终判断。PARAM_SET 基于回读 revision，成功后回读；PARAM_SAVE 单独显式调用。PARAM/CAL 导出串行化，包括 Session 自动刷新。
 7. **数据有效性。** STATE 可能先到且没有 cable，再补同 sample_id 的完整快照；可缓存上一组 CABLE，但保留独立年龄与 fresh_mask，缺失不能补成有效 0。boot 变化后清旧标定缓存；/calibration 以当前 cal_valid 为准。
-8. **输入校验。** 拒绝 NaN/Inf、bool 冒充整数、缺失字段、工作区外目标、重复 id 冲突。普通 API 不接受原始串口。底层 FEED steps=0 表示持续正向运行，不是“不移动”，Agent 第一版拒绝；非零 steps 检查 int32 范围并排除 INT32_MIN。
+8. **输入校验。** 拒绝 NaN/Inf、bool 冒充整数、缺失字段、工作区外目标、重复 id 冲突。普通 API 不接受原始串口。底层 FEED steps=0 表示沿上次方向连续运行（初始正向），不是“不移动”，Agent 第一版拒绝；非零 steps 检查 int32 范围并排除 INT32_MIN。完整底层行为见 [硬件与电脑通信协议](hardware_pc_protocol.md)。
 
 ## 6. 测试清单
 

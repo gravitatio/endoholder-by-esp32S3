@@ -3,6 +3,8 @@
 面向 RCM EndoHolder 固件 **实时协议 V2**（`docs/realtime_protocol_v2.md`）的桌面 GUI，
 实现依据 `docs/superpowers/plans/2026-12-01-realtime-gui-plan.md`。**本程序不修改固件**。
 
+现有串口命令、状态/Load 反馈、参数及故障的完整说明见 [硬件与电脑通信协议](../../docs/hardware_pc_protocol.md)。
+
 ## 快速开始
 
 包位于 `tools/rt_gui/`，`python -m rt_gui` 需要在 `tools/` 目录下运行（或设置

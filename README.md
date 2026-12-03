@@ -11,6 +11,8 @@ pio run -e esp32s3_realtime
 pio test -e native_rt
 ```
 
+完整的现有串口信息说明见 [硬件与电脑通信协议](docs/hardware_pc_protocol.md)：涵盖 15 条命令、9 类返回报文、全部状态/四路反馈字段、62 个参数键、事件和故障含义，并附握手及控制时序示例。
+
 Agent 接入说明见 [接口文档](docs/agent_control_interface.md) 与 [移植文件清单](docs/agent_porting_guide.md)。文档定义了待实现的本机 HTTP 接口，并列出现有无 Qt 通信核心的复用与适配范围；当前尚无该 HTTP 服务程序。
 
 下文原有流程及 INIT/MOVE 等命令属于旧环境，不能用于实时固件。

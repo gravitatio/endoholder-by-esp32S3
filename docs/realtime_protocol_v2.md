@@ -1,5 +1,7 @@
 # 实时协议 V2
 
+2026-12-03：按当前源码逐项核对的完整命令、反馈、参数和故障说明见 [硬件与电脑通信协议](hardware_pc_protocol.md)。本文保留原始协议契约及部分预留项；当前实现行为和完整字段以新说明为准，实机参数以 PARAM_GET 为准。
+
 实现说明：恢复期限默认 `55000 ms`，满足 `350/10×1.5=52.5 s` 的全局预算；只读/派生键写入固定返回 `INVALID_CONFIG`。`control_hz=200` 默认拒绝，须经台架验证并以 `RT_ALLOW_200HZ` 编译开放。比例补偿默认关闭，使用常数补偿；其他实施解释见 [交付记录](realtime_bench_validation.md)。下文落实修改后计划的协议契约，参数当前值以 PARAM_GET 为准。
 
 ## 8. 协议V2：固件与GUI共同契约
@@ -29,7 +31,7 @@
 | STATUS,seq | 请求立即发布一次状态/四路快照 |
 | RESET,seq | 原因消失后清除故障，不启动 |
 | TORQUE,seq,0或1 | 停止状态的转矩开关，规则见第3节 |
-| FEED,seq,steps | RUN中独立步进；有符号整数，0延续旧驱动连续正向语义 |
+| FEED,seq,steps | RUN/PAUSED中独立步进；有符号整数，0沿上次方向连续进给（初始正向），不是停止 |
 | PARAM_GET,seq | 返回当前revision及参数，必要时多行，END,seq结束 |
 | CAL_GET,seq | 返回最近有效标定，四条CAL行后END,seq；没有标定则ERR,seq,CAL_GET,NOT_CALIBRATED |
 | PARAM_SET,seq,base_rev,key=value,... | 在当前配置副本上应用字段，整组校验后下一拍原子生效 |

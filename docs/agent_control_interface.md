@@ -4,6 +4,8 @@
 
 **实现状态：固件和 Python 会话核心已存在；本文的 HTTP 服务、动作管理器和无 Qt 后台程序尚未实现。** HTTP 示例是后续实现的契约，当前项目不能直接启动这些端点。本次交付是文档，复制文件见 [移植清单](agent_porting_guide.md)。
 
+现有 USB 串口全部命令、返回字段和错误含义见 [硬件与电脑通信协议](hardware_pc_protocol.md)（2026-12-03 按源码核对）。
+
 ## 1. 推荐架构
 
 采用一个常驻 Python 接口程序独占串口，Agent 通过本机 HTTP 提交动作和读取反馈。默认约定 `http://127.0.0.1:8765/v1`，使用 UTF-8 JSON，第一版只监听本机。
@@ -48,7 +50,7 @@ Agent 提供绝对目标 `(x_mm,y_mm,yaw_deg)`。固件继续负责速度、加�
 | 控制 / 遥测 | 当前 100 Hz / 10 Hz，HTTP 查询不会提高遥测采样率 |
 | STATE 过期 | 主机接收年龄 >500 ms，停目标流、禁止新运动请求并尝试 STOP |
 
-语言模型推理、HTTP 请求、日志落盘和等待动作完成不能阻塞串口循环。暂停目标发送但继续 HB，会在 TTL 过期后减速进入 PAUSED；停止 HB 会使会话失效，不能替代正常暂停。
+语言模型推理、HTTP 请求、日志落盘和等待动作完成不能阻塞串口循环。普通运行中暂停目标发送但继续 HB，会在 TTL 过期后冻结当前参考、重置内部轨迹速度并进入 PAUSED，不走 STOP 的减速规划；已有 FEED 不会因此停止。高载暂停期间目标过期则结束会话。停止 HB 也会使会话失效，不能替代正常暂停。
 
 接收使用 `LineSplitter` 拼接分包，不能把一次 read 当作一帧。出站优先级保留 `STOP > 普通命令 > HB > TARGET`，普通命令限流，避免查询挤占心跳。HTTP 查询读缓存，不每次向设备发送 STATUS。
 
@@ -111,7 +113,7 @@ status 为 `queued/running/succeeded/failed/cancelled`。入队、串口 ACK 和
 | `stop` | 无 | 高优先级，停止两类电机并作废会话；确认停止，保留锁存故障 |
 | `reset` | 无 | FAULT 且 reset_allowed；ACK 后进入 HOLD；不自动 START |
 | `torque` | on：布尔值 | 开启仅停止态；关闭会停止并清除零点/标定；以 ACK APPLIED 和新状态为依据 |
-| `feed` | steps：非零整数；timeout_ms 必填，范围 100～120000 | RUN、无活动步进；等待对应 FEED_DONE；超时 STOP；第一版拒绝 steps=0 |
+| `feed` | steps：非零整数；timeout_ms 必填，范围 100～120000 | 接口层限定 RUN、无活动步进（固件本身也允许 PAUSED）；等待对应 FEED_DONE；超时 STOP；第一版拒绝 steps=0 |
 | `params_set` | base_rev、values 对象 | 整组校验并按 hot/stop 权限提交；ACK 后回读 revision 和字段 |
 | `params_save` | revision | IDLE/HOLD，显式保存，等 APPLIED；禁止目标更新时自动保存 |
 
@@ -129,7 +131,7 @@ pause 不停止独立步进，所以有活动 FEED 时拒绝 pause，调用方�
 
 第一版完成语义为 `reference_reached`，建议条件：同 boot/session 中 applied_seq 对应本操作的目标、q_target 与请求一致；q_ref 距目标 XY≤0.05 mm、yaw≤0.1°，在新鲜且不同 sample_id 的 STATE 上连续满足至少 300 ms；无故障、无 load_pause。超过 500 ms 的数据间断不能算连续。结果带 q_ref、q_est 及其有效性，**规划参考到点不等于已验证的真实物理精度**。
 
-**target_set 适合视觉/轨迹控制程序。** 后台只在“最近一次 HTTP 目标仍有效”时刷新该点；valid_for_ms 从 HTTP 接收的单调时钟计时，过期停止刷新并清旧目标。固件此后还可能在最后一帧 250 ms TTL 内运动，并需要减速时间，因此 API 有效期不是立即刹停时间。
+**target_set 适合视觉/轨迹控制程序。** 后台只在“最近一次 HTTP 目标仍有效”时刷新该点；valid_for_ms 从 HTTP 接收的单调时钟计时，过期停止刷新并清旧目标。固件此后还可能在最后一帧 250 ms TTL 内继续推进参考；普通目标过期后冻结参考，机械停止还取决于舵机跟随，因此 API 有效期不是立即刹停时间。
 
 不能只依靠固件 TTL：后台无限重发失去上游更新的目标，会让它永不过期。这一上游期限需要新增，现有 GUI 的实时跟随目标没有此策略。
 
