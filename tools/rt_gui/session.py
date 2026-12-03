@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import protocol
 from .models import (
-    Calibration, CableSample, DeviceInfo, FaultRecord, FAULT_NEEDS_REZERO,
+    Calibration, CableSample, DeviceInfo, FaultRecord,
     ParamsSnapshot, Pose, INVALID_POSE, Snapshot, SnapStitcher, State,
     TARGET_ACCEPT_STATES, WorkspaceLimits, now_ms,
 )
@@ -422,7 +422,7 @@ class Session:
                 self._mark_ready()
         if snap.fault != "NONE" and snap.fault != self.last_fault:
             rec = FaultRecord(fault=snap.fault, host_time_ms=snap.host_time_ms,
-                              needs_rezero=snap.fault in FAULT_NEEDS_REZERO,
+                              needs_rezero=not snap.zero_valid,
                               snapshot=snap)
             self.last_fault = snap.fault
             self._ev("fault", rec)

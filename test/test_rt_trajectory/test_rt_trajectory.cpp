@@ -95,7 +95,7 @@ void continuous_yaw_and_workspace_rejection() {
 void model_uses_configured_geometry_and_measured_counts() {
     Params p;
     auto z=makeZero(p);
-    TEST_ASSERT_FLOAT_WITHIN(.001f,std::hypot(68.9f-16.f,95.75f-89.f),z.length[0]);
+    TEST_ASSERT_FLOAT_WITHIN(.001f,std::hypot(68.9f-16.f,95.75f-117.f),z.length[0]);
     Pose q{2,3,7};
     float g[4];
     TEST_ASSERT_TRUE(goalCounts(p,z,q,comp,g));
@@ -108,6 +108,20 @@ void model_uses_configured_geometry_and_measured_counts() {
     f.fresh_mask=7;
     TEST_ASSERT_FALSE(estimatePose(p,z,f,{},1000).valid);
 }
+void configured_geometry_roundtrips_workspace_edges() {
+    Params p;auto z=makeZero(p);
+    for(Pose q:{Pose{30,0,180},Pose{-30,0,-180},Pose{0,30,-180},Pose{0,-30,180},Pose{20,-20,90}}) {
+        TEST_ASSERT_TRUE(insideWorkspace(p,q));
+        float g[4];TEST_ASSERT_TRUE(goalCounts(p,z,q,comp,g));
+        Feedback f;f.fresh_mask=15;
+        for(int i=0;i<4;i++) {f.pos[i]=std::lround(g[i]);f.sample_us[i]=1000;}
+        const auto e=estimatePose(p,z,f,{},1000);
+        TEST_ASSERT_TRUE(e.valid);
+        TEST_ASSERT_FLOAT_WITHIN(.03f,q.x_mm,e.pose.x_mm);
+        TEST_ASSERT_FLOAT_WITHIN(.03f,q.y_mm,e.pose.y_mm);
+        TEST_ASSERT_FLOAT_WITHIN(.1f,q.yaw_deg,e.pose.yaw_deg);
+    }
+}
 void xyz_jacobian_matches_central_difference() {
     Params p; auto m=model(p); yawkin::Pose q(3,-2,7);
     float J[4][3];
@@ -119,6 +133,20 @@ void xyz_jacobian_matches_central_difference() {
         float plus[4],minus[4]; TEST_ASSERT_TRUE(m.inverse(a,plus)); TEST_ASSERT_TRUE(m.inverse(b,minus));
         for(int i=0;i<4;i++) TEST_ASSERT_FLOAT_WITHIN(.001f,(plus[i]-minus[i])/.04f,J[i][j]);
     }
+}
+void l117_boundary_count_direction_matches_independent_geometry() {
+    Params p;auto z=makeZero(p);
+    // Direct 3D attachment distances at (30,0,0), minus the zero spans (mm).
+    const float delta[4]={-30.09414666f,6.22937177f,29.13728808f,6.22937177f};
+    const float seed[4]={40/countsPerMm(p),40/countsPerMm(p),40/countsPerMm(p),40/countsPerMm(p)};
+    float origin[4],edge[4];
+    TEST_ASSERT_TRUE(goalCounts(p,z,{},seed,origin));
+    TEST_ASSERT_TRUE(goalCounts(p,z,{30,0,0},seed,edge));
+    for(int i=0;i<4;++i)
+        TEST_ASSERT_FLOAT_WITHIN(.01f,-delta[i]*countsPerMm(p),edge[i]-origin[i]);
+    // M1 reels in; M2/M3/M4 pay out. This is not a four-axis release command.
+    TEST_ASSERT_TRUE(edge[0]>origin[0]);
+    for(int i=1;i<4;++i)TEST_ASSERT_TRUE(edge[i]<origin[i]);
 }
 void stop_during_homing_takeover() {
     Params p;
@@ -228,13 +256,57 @@ void large_yaw_numerical_remainder_finishes_at_rest() {
         TEST_ASSERT_TRUE(t.atRest());
     }
 }
+void start_takeover_blends_under_limits_then_follows_target() {
+    Params p;auto z=makeZero(p);
+    for(float residual:{7.f,200.f,500.f}) {
+        const Pose q{0,0,30};float mapped[4],measured[4];
+        TEST_ASSERT_TRUE(goalCounts(p,z,q,comp,mapped));
+        for(int i=0;i<4;i++)measured[i]=mapped[i]-(i%2?-.5f:1.f)*residual;
+        Trajectory t;t.reset(q,measured,true);
+        bool finished=false;
+        for(int n=0;n<1000;n++) {
+            const bool aligning=t.aligning();
+            float previous_rates[4];std::copy_n(t.rates(),4,previous_rates);
+            TEST_ASSERT_TRUE(t.step({0,0,35},p,z,comp,.01f));
+            for(int i=0;i<4;i++) {
+                TEST_ASSERT_TRUE(std::abs(t.rates()[i]-previous_rates[i])<=p.amax_count*.01f+.01f);
+                if(aligning)TEST_ASSERT_TRUE(std::abs(t.rates()[i])<=p.home_vmax_count+.01f);
+            }
+            if(aligning)TEST_ASSERT_FLOAT_WITHIN(.0001f,30,t.pose().yaw_deg);
+            if(!t.aligning() && t.atRest() && std::abs(t.pose().yaw_deg-35)<.001f){finished=true;break;}
+        }
+        TEST_ASSERT_TRUE_MESSAGE(finished,"START alignment must finish, not stall below progress=1");
+    }
+}
+
+void start_takeover_keeps_residual_and_absolute_count_guards() {
+    Params p;auto z=makeZero(p);float measured[4]={1996,1996,1996,1996};
+    Trajectory ordinary;ordinary.reset({},measured);
+    TEST_ASSERT_FALSE(ordinary.step({},p,z,comp,.01f));
+    measured[0]=1499;Trajectory excessive;excessive.reset({},measured,true);
+    TEST_ASSERT_FALSE(excessive.step({},p,z,comp,.01f));
+    // A reachable residual must still not cross the servo's absolute limit.
+    z=makeZero(p,30718);float correction[4]={1,1,1,1};
+    std::fill_n(measured,4,30718.f);Trajectory boundary;boundary.reset({},measured,true);
+    bool rejected=false;
+    for(int n=0;n<100;n++) {
+        if(!boundary.step({},p,z,correction,.01f)){rejected=true;break;}
+        for(int i=0;i<4;i++)TEST_ASSERT_TRUE(boundary.goals()[i]<=30719);
+    }
+    TEST_ASSERT_TRUE(rejected);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(start_takeover_blends_under_limits_then_follows_target);
+    RUN_TEST(start_takeover_keeps_residual_and_absolute_count_guards);
     RUN_TEST(straight_line_and_absolute_midpoint);
     RUN_TEST(rapid_retarget_and_stop_preserve_bounds);
     RUN_TEST(continuous_yaw_and_workspace_rejection);
     RUN_TEST(model_uses_configured_geometry_and_measured_counts);
+    RUN_TEST(configured_geometry_roundtrips_workspace_edges);
     RUN_TEST(xyz_jacobian_matches_central_difference);
+    RUN_TEST(l117_boundary_count_direction_matches_independent_geometry);
     RUN_TEST(stop_during_homing_takeover);
     RUN_TEST(hot_speed_change_decelerates_then_reaches_edge);
     RUN_TEST(hundred_rpm_ceiling_handles_fast_yaw_and_stop);

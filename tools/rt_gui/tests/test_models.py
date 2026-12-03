@@ -170,8 +170,8 @@ class TestSnapshotStitching:
 
 def test_calibration_defaults_and_bounds_match_firmware():
     from rt_gui.mock_device import DEFAULT_PARAMS
-    expected = dict(load_high=200, hard_load=220, recover_low=40, recover_high=80,
-                    alpha_min=-4, alpha_max=4,
+    expected = dict(load_high=500, hard_load=550, instant_load=600, recover_low=40, recover_high=80,
+                    model_L=117, alpha_min=-4, alpha_max=6,
                     calibration_timeout_ms=60000, calibration_xy_mm=5,
                     calibration_yaw_deg=10, calibration_settle_ms=250)
     for key, value in expected.items():
@@ -207,5 +207,5 @@ def test_runtime_tension_band_defaults_and_validation_are_separate():
     assert not validate_param_relations(DEFAULT_PARAMS)
     for edits in ({"tension_low": -1}, {"tension_low": 55},
                   {"tension_recover_low": 61}, {"tension_recover_high": 59},
-                  {"tension_high": 65}, {"tension_high": 201}):
+                  {"tension_high": 65}, {"tension_high": 501}):
         assert validate_param_relations(dict(DEFAULT_PARAMS, **edits))

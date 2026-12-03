@@ -1,0 +1,166 @@
+{
+  "angles": [
+    {
+      "yaw_deg": -30,
+      "windows": 1,
+      "c0_mm": [
+        1.925,
+        0.8762,
+        0.9551,
+        0.7157
+      ],
+      "load_filtered_mean": [
+        54.29181818181818,
+        60.68727272727273,
+        58.27818181818182,
+        58.415454545454544
+      ]
+    },
+    {
+      "yaw_deg": -15,
+      "windows": 1,
+      "c0_mm": [
+        1.898,
+        1.355,
+        0.8834,
+        0.9239
+      ],
+      "load_filtered_mean": [
+        54.422,
+        53.862,
+        58.34,
+        51.613
+      ]
+    },
+    {
+      "yaw_deg": 0,
+      "windows": 2,
+      "c0_mm": [
+        1.6635,
+        1.63255,
+        0.7958000000000001,
+        1.13345
+      ],
+      "load_filtered_mean": [
+        55.83727272727273,
+        56.02318181818182,
+        52.98954545454545,
+        55.254090909090905
+      ]
+    },
+    {
+      "yaw_deg": 15,
+      "windows": 1,
+      "c0_mm": [
+        1.835,
+        1.985,
+        0.8154,
+        1.311
+      ],
+      "load_filtered_mean": [
+        59.96636363636364,
+        55.64454545454545,
+        63.918181818181814,
+        51.846363636363634
+      ]
+    },
+    {
+      "yaw_deg": 30,
+      "windows": 1,
+      "c0_mm": [
+        1.744,
+        2.408,
+        0.7135,
+        1.572
+      ],
+      "load_filtered_mean": [
+        59.862,
+        54.057,
+        60.318,
+        51.861
+      ]
+    }
+  ],
+  "mean_c0_mm": [
+    1.8131,
+    1.6513499999999999,
+    0.83264,
+    1.13121
+  ],
+  "mean_counts": [
+    131.32860407804154,
+    119.6125367295096,
+    60.31076548427583,
+    81.93714092941447
+  ],
+  "rounded_counts": [
+    131,
+    120,
+    60,
+    82
+  ],
+  "max_goal_geometry_check_error_mm": 0.0057971816395091524,
+  "zero_return_change_mm": [
+    0.813,
+    1.3988999999999998,
+    0.19499999999999995,
+    0.7111000000000001
+  ],
+  "max_hb_interval_s": 0.0940000000409782,
+  "final_state": {
+    "boot": "2009858293",
+    "session": "0",
+    "t_us": "1336192587",
+    "state": "HOLD",
+    "zero_valid": "1",
+    "cal_valid": "1",
+    "pose_valid": "1",
+    "rx_seq": "4130012510",
+    "applied_seq": "4130012510",
+    "q_target": "?",
+    "q_ref": "0/0/0",
+    "q_est": "0.57955/0.41398/-1.7002",
+    "heartbeat_age_ms": "105",
+    "target_age_ms": "?",
+    "paused": "0",
+    "param_rev": "4",
+    "fault": "NONE",
+    "fault_latched": "0",
+    "reset_allowed": "0",
+    "load_pause": "0",
+    "pause_reason": "USER",
+    "step_running": "0",
+    "step_position": "0"
+  },
+  "final_cable": {
+    "p": "1337/2951/2131/2990",
+    "goal": "1345/2959/2137/2998",
+    "speed": "0/0/50/0",
+    "signed_load": "-60/-60/-44/-56",
+    "load": "60/60/44/56",
+    "load_filtered": "57.76/60.08/50.63/58.92",
+    "alpha": "1.973/2.815/1.348/2.074",
+    "comp_mm": "2.07/2.332/0.8933/1.489",
+    "learn_state": "MONITOR/MONITOR/MONITOR/MONITOR",
+    "learn_allowed": "1/1/1/1",
+    "freeze_reason": "NONE/NONE/NONE/NONE",
+    "fresh_mask": "15",
+    "age_ms": "0/0/0/0",
+    "voltage": "121/120/120/122",
+    "temp": "49/50/55/50",
+    "status": "0/0/0/0",
+    "moving": "0/0/0/0",
+    "read_us": "1712",
+    "calc_us": "3061",
+    "write_us": "244",
+    "cycle_us": "5103",
+    "max_cycle_us": "5790",
+    "lateness_us": "37",
+    "deadline_miss": "0",
+    "estimator_us": "3061",
+    "max_estimator_us": "3779",
+    "telemetry_drop": "12324",
+    "event_drop": "0",
+    "superseded": "0"
+  }
+}

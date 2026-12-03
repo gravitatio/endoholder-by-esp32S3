@@ -8,7 +8,7 @@
 namespace rt {
 class Controller {
 public:
-    explicit Controller(const Params& p=Params{},uint32_t boot=1):params_(p) { snap_.boot=boot; }
+    explicit Controller(const Params& p=Params{},uint32_t boot=1,const StartupTensionProfile* profile=nullptr):params_(p),startup_profile_(profile) { snap_.boot=boot; }
     TickOutput tick(const TickInput&,const Command* command=nullptr);
     const char* heartbeat(uint32_t session,uint64_t now);
     void externalFault(Fault reason) { pending_fault_=reason; }
@@ -27,6 +27,7 @@ private:
     void publish(const TickInput&,TickOutput&);
     void writeGoals(const float[4],const float[4],TickOutput&);
     Params params_; Zero zero_; CalibrationData cal_; Snapshot snap_; FaultRecord fault_record_;
+    const StartupTensionProfile* startup_profile_=nullptr;
     Trajectory trajectory_; Calibration calibration_; Compensation compensation_; Safety safety_; Stillness stillness_;
     uint64_t previous_us_=0,heartbeat_us_=0,estimate_us_=0,learn_us_=0,pause_us_=0,pose_error_us_=0,motion_gate_us_=0;
     uint32_t session_counter_=0; uint8_t load_channels_=0,deadline_streak_=0;

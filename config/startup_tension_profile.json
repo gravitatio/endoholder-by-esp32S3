@@ -1,0 +1,273 @@
+{
+  "schema": 1,
+  "captured_date": "2026-12-04",
+  "use": "initial START tension approach only; final calibration fields come from the current START; no runtime yaw lookup",
+  "limitations": [
+    "one ZERO and one continuous yaw sweep, not independent cold starts or a pure yaw law",
+    "stationary samples accepted at filtered Load 50..70, not all at Load=60",
+    "observed zero-return hysteresis; these values are initial hints, not mechanical constants",
+    "reuse requires unchanged mechanics and comparable slack at ZERO"
+  ],
+  "geometry": {
+    "model_R": "68.9000015",
+    "model_r": "16",
+    "model_h": "95.75",
+    "model_L": "117",
+    "yaw_radius": "7",
+    "winch_radius": "9",
+    "length_sign": "-1/-1/-1/-1",
+    "Lfixed": "0/0/0/0"
+  },
+  "recover_low": 40.0,
+  "recover_high": 80.0,
+  "sample_load_filtered_band": [
+    50.0,
+    70.0
+  ],
+  "c0_mm": [
+    1.8131,
+    1.65135,
+    0.83264,
+    1.13121
+  ],
+  "mean_compensation_counts": [
+    131.32860407804154,
+    119.61253672950961,
+    60.31076548427583,
+    81.93714092941447
+  ],
+  "rounded_compensation_counts": [
+    131,
+    120,
+    60,
+    82
+  ],
+  "angle_sample_stddev_mm": [
+    0.10881658880887601,
+    0.5858489203711141,
+    0.09140811233145554,
+    0.3325098803043302
+  ],
+  "aggregation": "mean within each stationary window, then mean repeat windows at the same angle, then equal weight for each of five distinct angles",
+  "angle_count": 5,
+  "window_count": 6,
+  "sweep_yaw_deg": [
+    0,
+    -30,
+    -15,
+    15,
+    30,
+    0
+  ],
+  "angles": [
+    {
+      "yaw_deg": -30,
+      "window_count": 1,
+      "c0_mm": [
+        1.925,
+        0.8762,
+        0.9551,
+        0.7157
+      ],
+      "load_filtered_mean": [
+        54.29181818181818,
+        60.68727272727273,
+        58.27818181818182,
+        58.415454545454544
+      ]
+    },
+    {
+      "yaw_deg": -15,
+      "window_count": 1,
+      "c0_mm": [
+        1.898,
+        1.355,
+        0.8834,
+        0.9239
+      ],
+      "load_filtered_mean": [
+        54.422,
+        53.862,
+        58.34,
+        51.613
+      ]
+    },
+    {
+      "yaw_deg": 0,
+      "window_count": 2,
+      "c0_mm": [
+        1.6635,
+        1.63255,
+        0.7958,
+        1.13345
+      ],
+      "load_filtered_mean": [
+        55.83727272727273,
+        56.02318181818182,
+        52.98954545454545,
+        55.254090909090905
+      ]
+    },
+    {
+      "yaw_deg": 15,
+      "window_count": 1,
+      "c0_mm": [
+        1.835,
+        1.985,
+        0.8154,
+        1.311
+      ],
+      "load_filtered_mean": [
+        59.96636363636364,
+        55.64454545454545,
+        63.918181818181814,
+        51.846363636363634
+      ]
+    },
+    {
+      "yaw_deg": 30,
+      "window_count": 1,
+      "c0_mm": [
+        1.744,
+        2.408,
+        0.7135,
+        1.572
+      ],
+      "load_filtered_mean": [
+        59.862,
+        54.057,
+        60.318,
+        51.861
+      ]
+    }
+  ],
+  "windows": [
+    {
+      "order": 0,
+      "yaw_deg": 0,
+      "sample_count": 11,
+      "duration_s": 1.297000000020489,
+      "comp_mm_mean": [
+        1.257,
+        0.9331,
+        0.6983,
+        0.7779
+      ],
+      "load_filtered_mean": [
+        52.31,
+        51.655454545454546,
+        54.13272727272727,
+        51.14
+      ]
+    },
+    {
+      "order": 1,
+      "yaw_deg": -30,
+      "sample_count": 11,
+      "duration_s": 1.297000000020489,
+      "comp_mm_mean": [
+        1.925,
+        0.8762,
+        0.9551,
+        0.7157
+      ],
+      "load_filtered_mean": [
+        54.29181818181818,
+        60.68727272727273,
+        58.27818181818182,
+        58.415454545454544
+      ]
+    },
+    {
+      "order": 2,
+      "yaw_deg": -15,
+      "sample_count": 10,
+      "duration_s": 1.202999999979511,
+      "comp_mm_mean": [
+        1.898,
+        1.355,
+        0.8834,
+        0.9239
+      ],
+      "load_filtered_mean": [
+        54.422,
+        53.862,
+        58.34,
+        51.613
+      ]
+    },
+    {
+      "order": 3,
+      "yaw_deg": 15,
+      "sample_count": 11,
+      "duration_s": 1.202999999979511,
+      "comp_mm_mean": [
+        1.835,
+        1.985,
+        0.8154,
+        1.311
+      ],
+      "load_filtered_mean": [
+        59.96636363636364,
+        55.64454545454545,
+        63.918181818181814,
+        51.846363636363634
+      ]
+    },
+    {
+      "order": 4,
+      "yaw_deg": 30,
+      "sample_count": 10,
+      "duration_s": 1.202999999979511,
+      "comp_mm_mean": [
+        1.744,
+        2.408,
+        0.7135,
+        1.572
+      ],
+      "load_filtered_mean": [
+        59.862,
+        54.057,
+        60.318,
+        51.861
+      ]
+    },
+    {
+      "order": 5,
+      "yaw_deg": 0,
+      "sample_count": 11,
+      "duration_s": 1.297000000020489,
+      "comp_mm_mean": [
+        2.07,
+        2.332,
+        0.8933,
+        1.489
+      ],
+      "load_filtered_mean": [
+        59.36454545454546,
+        60.39090909090909,
+        51.846363636363634,
+        59.36818181818182
+      ]
+    }
+  ],
+  "zero_return_change_mm": [
+    0.813,
+    1.3988999999999998,
+    0.19499999999999995,
+    0.7111000000000001
+  ],
+  "measurement_reference": {
+    "boot": "2009858293",
+    "zero_positions_counts": [
+      1195,
+      2790,
+      2072,
+      2890
+    ],
+    "note": "provenance only; absolute encoder positions are not compiled into the firmware"
+  },
+  "source": "docs/data/yaw-profile-2026-12-04/result.json",
+  "summary_source": "docs/data/yaw-profile-2026-12-04/summary.json",
+  "supersedes_source": "docs/data/start-baseline-2026-12-04/result.json"
+}

@@ -237,7 +237,8 @@ class Controller(QtCore.QObject):
             if not isinstance(rec, FaultRecord):
                 fault = payload.get("fault", "UNKNOWN")
                 rec = FaultRecord(fault=fault, host_time_ms=now_ms(),
-                                  needs_rezero=fault in FAULT_NEEDS_REZERO,
+                                  needs_rezero=(not s.snapshot.zero_valid if s.snapshot is not None
+                                                else fault in FAULT_NEEDS_REZERO),
                                   snapshot=s.snapshot)
             s.fault_records.append(rec)
             if len(s.fault_records) > 50:

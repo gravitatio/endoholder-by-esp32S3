@@ -219,6 +219,23 @@ void test_below_base_near_plane_stops_before_first_crossing() {
     TEST_ASSERT_TRUE(tangent.rhoMax()>40); // touching without crossing creates no forbidden band
 }
 
+void test_l117_inverse_matches_independent_attachment_distances_at_boundary() {
+    const kin::Model current(68.9f,16.0f,95.75f,117.0f);
+    double worst=0;
+    // Independent Rodrigues rotation of each attachment, not an inverse/forward
+    // roundtrip through the same algebra. Include the whole 30 mm operating disk.
+    for(int ir=0;ir<=30;++ir) for(int a=0;a<72;++a) {
+        const float x=ir*std::cos(a*PI/36),y=ir*std::sin(a*PI/36);
+        float lengths[4];double direct[4];
+        TEST_ASSERT_TRUE(current.inverse(x,y,lengths));
+        vectorLengthsD(x,y,direct,68.9,16.0,95.75,117.0);
+        for(int i=0;i<4;++i)worst=std::max(worst,std::fabs(lengths[i]-direct[i]));
+    }
+    char msg[100];std::snprintf(msg,sizeof(msg),"L117: 2232 poses, worst independent geometry error=%.9g mm",worst);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE(worst<0.0001);
+}
+
 void test_invalid_geometry_never_creates_a_valid_zero_length() {
     const kin::Model invalid[]={kin::Model(68.9f,16,89,89),kin::Model(68.9f,16,95.75f,INFINITY),
         kin::Model(68.9f,16,NAN,89),kin::Model(1,2,95,144),kin::Model(60,15,400,100)};
@@ -254,6 +271,7 @@ int main(int argc, char** argv) {
     RUN_TEST(test_invalid_lengths_rejected);
     RUN_TEST(test_below_base_geometry_matches_vectors_and_roundtrips);
     RUN_TEST(test_below_base_near_plane_stops_before_first_crossing);
+    RUN_TEST(test_l117_inverse_matches_independent_attachment_distances_at_boundary);
     RUN_TEST(test_invalid_geometry_never_creates_a_valid_zero_length);
     return UNITY_END();
 }

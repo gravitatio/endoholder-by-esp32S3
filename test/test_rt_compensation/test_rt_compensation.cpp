@@ -122,7 +122,7 @@ void bench_seed_can_use_more_headroom_while_both_limits_remain_active() {
         r.f.abs_load[2]=10;
         r.dwell(50);
         CompCandidate next;
-        for(int i=0;i<1000;++i) {
+        for(int i=0;i<1600;++i) {
             r.dwell(5);
             next=r.m.propose(.05f,true,r.p);
             if(next.fault!=Fault::NONE) break;
@@ -130,11 +130,11 @@ void bench_seed_can_use_more_headroom_while_both_limits_remain_active() {
         }
         TEST_ASSERT_EQUAL_INT((int)Fault::COMP_LIMIT,(int)next.fault);
         TEST_ASSERT_EQUAL_UINT8(2,next.axis);
-        // The logged 40-count seed can reach 4x; a larger seed hits 350 first.
-        const float expected=seed_counts==40.f ? 160.f : 350.f;
+        // A 40-count seed can reach 6x; a larger seed still hits 350 first.
+        const float expected=seed_counts==40.f ? 240.f : 350.f;
         float mm[4];r.m.values(mm);
         TEST_ASSERT_FLOAT_WITHIN(.001f,expected,mm[2]*k);
-        TEST_ASSERT_LESS_OR_EQUAL_FLOAT(4.00001f,r.m.alpha()[2]);
+        TEST_ASSERT_LESS_OR_EQUAL_FLOAT(6.00001f,r.m.alpha()[2]);
         TEST_ASSERT_LESS_OR_EQUAL_FLOAT(350.001f,mm[2]*k);
     }
 }
@@ -146,7 +146,7 @@ void routine_release_at_160_does_not_trigger_high_pause() {
     r.dwell(100);
     TEST_ASSERT_EQUAL_INT((int)LearnState::RELEASE,(int)r.m.states()[0]);
     TEST_ASSERT_EQUAL_UINT8(0,r.m.highMask());
-    r.f.abs_load[0]=201;
+    r.f.abs_load[0]=501;
     r.dwell(100);
     TEST_ASSERT_EQUAL_INT((int)LearnState::RELEASE,(int)r.m.states()[0]);
     TEST_ASSERT_EQUAL_UINT8(1,r.m.highMask());
@@ -173,9 +173,9 @@ void runtime_band_is_tighter_than_calibration_and_separate_from_high_pause() {
     TEST_ASSERT_EQUAL_INT((int)LearnState::RELEASE,(int)r.m.states()[0]);
     r.f.abs_load[0]=65;r.sample();
     TEST_ASSERT_EQUAL_INT((int)LearnState::MONITOR,(int)r.m.states()[0]);
-    r.f.abs_load[0]=200;r.dwell(30);
+    r.f.abs_load[0]=500;r.dwell(30);
     TEST_ASSERT_EQUAL_UINT8(0,r.m.highMask());
-    r.f.abs_load[0]=201;r.dwell(20);
+    r.f.abs_load[0]=501;r.dwell(20);
     TEST_ASSERT_EQUAL_UINT8(0,r.m.highMask());
     r.sample();TEST_ASSERT_EQUAL_UINT8(1,r.m.highMask());
     r.f.fresh_mask=14;r.dwell(10);

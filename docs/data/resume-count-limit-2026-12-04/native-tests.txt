@@ -1,0 +1,247 @@
+Verbosity level can be increased via `-v, -vv, or -vvv` option
+Collected 24 tests
+
+Processing test_rt_bus_startup in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:123: ready_bus_has_no_startup_delay	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:124: delayed_power_up_retries_before_latching_fault	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:125: missing_bus_exhausts_bounded_startup_window	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:126: probe_time_counts_toward_startup_deadline	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:127: bus_ready_on_final_attempt_is_accepted	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:128: persistent_config_fault_stays_latched_after_late_recovery	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:129: late_power_after_boot_window_is_waiting_not_configuration_fault	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:130: absent_register_replies_are_not_evidence_of_wrong_configuration	[PASSED]
+test\test_rt_bus_startup\test_rt_bus_startup.cpp:131: observed_wrong_configuration_is_still_latched	[PASSED]
+----------- native_rt:test_rt_bus_startup [PASSED] Took 6.75 seconds -----------
+
+Processing test_rt_calibration in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_calibration\test_rt_calibration.cpp:299: configurable_speed_and_encoder_jitter_limits_are_used	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:300: repeated_encoder_jitter_does_not_extend_the_step_deadline	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:301: mechanical_tail_after_ramp_has_its_own_settling_budget	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:302: two_second_deadline_starts_after_command_motion_ends	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:303: stable_on_the_deadline_is_accepted	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:304: common_band_requires_continuous_still_feedback	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:305: signed_calibration_and_repeated_start_do_not_compound	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:306: fine_steps_and_final_reversal_then_all_rechecked	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:307: travel_pose_and_missing_feedback_abort	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:308: movement_step_and_time_budgets_are_distinct	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:309: prediction_includes_outstanding_position_error	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:310: blocked_cable_yields_to_a_counterbalancing_cable	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:311: reduced_coarse_steps_spend_actual_travel_not_calls	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:312: reversal_steps_keep_the_fine_travel_budget_bounded	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:313: loose_cable_pose_uses_a_wider_commissioning_envelope	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:314: gearbox_load_during_motion_and_settling_does_not_reverse_cable	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:315: stationary_load_is_averaged_before_adjusting	[PASSED]
+test\test_rt_calibration\test_rt_calibration.cpp:316: wider_pose_limits_still_reject_excessive_offsets	[PASSED]
+----------- native_rt:test_rt_calibration [PASSED] Took 6.38 seconds -----------
+
+Processing test_rt_compensation in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_compensation\test_rt_compensation.cpp:187: formula_uses_signed_length_and_only_positive_ratio	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:188: hysteresis_dwell_and_reversal	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:189: learning_is_signed_bounded_and_transactional	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:190: stale_feedback_excludes_confirmation_and_no_seed_requests_recalibration	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:191: sample_rate_invariance_and_limit	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:192: bench_seed_can_use_more_headroom_while_both_limits_remain_active	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:193: routine_release_at_160_does_not_trigger_high_pause	[PASSED]
+test\test_rt_compensation\test_rt_compensation.cpp:194: runtime_band_is_tighter_than_calibration_and_separate_from_high_pause	[PASSED]
+---------- native_rt:test_rt_compensation [PASSED] Took 6.23 seconds ----------
+
+Processing test_rt_controller in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_controller\test_rt_controller.cpp:207: calibration_accepts_mechanical_motion_after_the_command_ramp	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: larger_slack_takeup_can_finish_with_default_calibration_limits	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: default_load_threshold_tolerates_drive_load_but_stops_sustained_high_load	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: four_cables_can_each_finish_fine_adjustment	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: coarse_then_gradual_load_rise_finishes	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: low_load_calibration_with_full_encoder_response_keeps_pose_in_bounds	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: fault_keeps_load_filter_live_without_learning_or_motion	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: heartbeat_received_after_tick_timestamp_does_not_underflow	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: zero_and_start_no_init	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: ttl_pause_keeps_session_and_resumes	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: stop_invalidates_late_target	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: hb_loss_does_not_resume	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: stale_feedback_never_written_as_actual	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: reset_never_moves	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: target_during_start_rejected	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: torque_off_cancels_running_and_preserves_zero	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: late_frame_stop_does_not_advance_reference	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: count_jump_requires_zero_but_reset_can_clear	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: learning_rate_not_divided_by_control_to_learning_ratio	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: stopped_stop_does_not_resurrect_fault_velocity	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: missed_start_never_enables_old_goal	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: expired_session_rejects_feed_same_tick	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: second_fault_invalidates_zero	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: rotating_missing_axis_is_not_complete_feedback	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: coarse_calibration_can_move_and_settle_with_external_acceleration	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: late_heartbeat_does_not_revive_session	[PASSED]
+test\test_rt_controller\test_rt_controller.cpp:207: start_with_continuous_offset_can_home	[PASSED]
+----------- native_rt:test_rt_controller [PASSED] Took 5.72 seconds -----------
+
+Processing test_rt_feedback in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_feedback\test_rt_feedback.cpp:28: decode_full_block	[PASSED]
+test\test_rt_feedback\test_rt_feedback.cpp:29: decode_positive_feedback_reads_bytes_not_offsets	[PASSED]
+------------ native_rt:test_rt_feedback [PASSED] Took 6.03 seconds ------------
+
+Processing test_rt_integration in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_integration\test_rt_integration.cpp:170: full_session_latest_target_pause_feed_and_stop	[PASSED]
+test\test_rt_integration\test_rt_integration.cpp:171: retry_does_not_repeat_zero_or_start	[PASSED]
+test\test_rt_integration\test_rt_integration.cpp:172: fault_stops_continuous_feed_and_reset_does_not_restart	[PASSED]
+test\test_rt_integration\test_rt_integration.cpp:173: debug_return_requires_new_zero	[PASSED]
+----------- native_rt:test_rt_integration [PASSED] Took 6.14 seconds -----------
+
+Processing test_rt_output in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_output\test_rt_output.cpp:49: saturated_telemetry_does_not_delay_starting_past_heartbeat	[PASSED]
+test\test_rt_output\test_rt_output.cpp:49: solicited_snapshots_cannot_build_a_reply_backlog	[PASSED]
+------------- native_rt:test_rt_output [PASSED] Took 5.79 seconds -------------
+
+Processing test_rt_params in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_params\test_rt_params.cpp:157: saved_old_defaults_require_explicit_geometry_and_load_update	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: runtime_band_updates_do_not_change_calibration_or_pause_limits	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: settling_budget_and_thresholds_are_stopped_parameters	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: legacy_saved_parameters_keep_values_and_gain_calibration_defaults	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: transactional_updates	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: stopped_parameters_and_recovery	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: persistent_record_recovers_after_interrupted_save	[PASSED]
+test\test_rt_params\test_rt_params.cpp:157: calibration_limits_can_be_tuned_while_stopped	[PASSED]
+------------- native_rt:test_rt_params [PASSED] Took 5.79 seconds -------------
+
+Processing test_rt_protocol in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_protocol\test_rt_protocol.cpp:60: examples	[PASSED]
+test\test_rt_protocol\test_rt_protocol.cpp:60: bad_fields	[PASSED]
+test\test_rt_protocol\test_rt_protocol.cpp:60: fragmented_and_overlong	[PASSED]
+test\test_rt_protocol\test_rt_protocol.cpp:60: duplicate_discrete_and_wrap	[PASSED]
+------------ native_rt:test_rt_protocol [PASSED] Took 6.33 seconds ------------
+
+Processing test_rt_safety in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_safety\test_rt_safety.cpp:26: overload_uses_elapsed_time	[PASSED]
+test\test_rt_safety\test_rt_safety.cpp:26: stale_never_new	[PASSED]
+test\test_rt_safety\test_rt_safety.cpp:26: scheduler_skips_missed_slots	[PASSED]
+test\test_rt_safety\test_rt_safety.cpp:26: latest_target_wins_without_old_replay	[PASSED]
+------------- native_rt:test_rt_safety [PASSED] Took 6.00 seconds -------------
+
+Processing test_rt_simulation in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_simulation\test_rt_simulation.cpp:41: simulated_circle_reverse_stop	[PASSED]
+test\test_rt_simulation\test_rt_simulation.cpp:41: repeated_start_without_compounding	[PASSED]
+----------- native_rt:test_rt_simulation [PASSED] Took 6.06 seconds -----------
+
+Processing test_rt_startup_profile in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:157: profile_takes_up_all_slack_cables_then_records_actual_result	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:158: profile_does_not_tighten_in_band_or_high_load_axes	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:159: geometry_or_load_band_change_disables_saved_hint	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:160: profile_does_not_add_again_to_an_existing_compensation	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:161: profile_outside_count_or_pose_limits_falls_back_to_small_search	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:162: profile_still_requires_stationary_load_and_continuous_dwell	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:163: controller_uses_profile_with_existing_homing_and_real_calibration	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:164: stop_or_heartbeat_loss_interrupts_profile_ramp	[PASSED]
+test\test_rt_startup_profile\test_rt_startup_profile.cpp:165: measured_multi_yaw_reference_is_reachable_and_still_uses_current_load	[PASSED]
+--------- native_rt:test_rt_startup_profile [PASSED] Took 5.92 seconds ---------
+
+Processing test_rt_start_once in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_start_once\test_rt_start_once.cpp:203: repeat_start_skips_homing_and_calibration_at_large_yaw	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:204: heartbeat_disconnect_reuses_calibration_but_changes_session	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:205: recoverable_faults_reset_without_repeating_preparation	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:206: failed_first_preparation_is_not_cached_as_complete	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:207: resume_uses_actual_position_after_small_external_displacement	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:208: repeat_start_blends_real_encoder_error_before_following_target	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:209: count_loss_and_explicit_zero_cannot_reuse_wrong_reference	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:210: torque_off_without_count_loss_preserves_this_boots_preparation	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:211: target_timeout_during_start_takeover_can_resume	[PASSED]
+test\test_rt_start_once\test_rt_start_once.cpp:212: start_takeover_freezes_learning_and_accepts_stop	[PASSED]
+----------- native_rt:test_rt_start_once [PASSED] Took 6.12 seconds -----------
+
+Processing test_rt_trajectory in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_trajectory\test_rt_trajectory.cpp:301: start_takeover_blends_under_limits_then_follows_target	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:302: start_takeover_keeps_residual_and_absolute_count_guards	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:303: straight_line_and_absolute_midpoint	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:304: rapid_retarget_and_stop_preserve_bounds	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:305: continuous_yaw_and_workspace_rejection	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:306: model_uses_configured_geometry_and_measured_counts	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:307: configured_geometry_roundtrips_workspace_edges	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:308: xyz_jacobian_matches_central_difference	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:309: l117_boundary_count_direction_matches_independent_geometry	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:310: stop_during_homing_takeover	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:311: hot_speed_change_decelerates_then_reaches_edge	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:312: hundred_rpm_ceiling_handles_fast_yaw_and_stop	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:313: expanded_workspace_and_motion_limits	[PASSED]
+test\test_rt_trajectory\test_rt_trajectory.cpp:314: large_yaw_numerical_remainder_finishes_at_rest	[PASSED]
+----------- native_rt:test_rt_trajectory [PASSED] Took 6.13 seconds -----------
+
+Processing test_rt_transport in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_transport\test_rt_transport.cpp:34: telemetry_keeps_invalid_values_explicit	[PASSED]
+test\test_rt_transport\test_rt_transport.cpp:34: cable_matches_sample_and_signed_values	[PASSED]
+test\test_rt_transport\test_rt_transport.cpp:34: cal_axis_is_one_based_and_seq_is_request	[PASSED]
+test\test_rt_transport\test_rt_transport.cpp:34: bounded_worst_case_telemetry	[PASSED]
+------------ native_rt:test_rt_transport [PASSED] Took 5.82 seconds ------------
+
+Processing test_rt_usb in native_rt environment
+--------------------------------------------------------------------------------
+Building...
+Testing...
+test\test_rt_usb\test_rt_usb.cpp:48: blocked_tx_preserves_output_and_does_not_block_rx	[PASSED]
+test\test_rt_usb\test_rt_usb.cpp:48: rx_across_packets_preserves_every_byte	[PASSED]
+test\test_rt_usb\test_rt_usb.cpp:48: driver_error_does_not_consume_queued_output	[PASSED]
+--------------- native_rt:test_rt_usb [PASSED] Took 6.09 seconds ---------------
+
+=================================== SUMMARY ===================================
+Environment    Test                     Status    Duration
+-------------  -----------------------  --------  ------------
+native_rt      test_rt_bus_startup      PASSED    00:00:06.749
+native_rt      test_rt_calibration      PASSED    00:00:06.383
+native_rt      test_rt_compensation     PASSED    00:00:06.231
+native_rt      test_rt_controller       PASSED    00:00:05.721
+native_rt      test_rt_feedback         PASSED    00:00:06.029
+native_rt      test_rt_integration      PASSED    00:00:06.144
+native_rt      test_rt_output           PASSED    00:00:05.788
+native_rt      test_rt_params           PASSED    00:00:05.786
+native_rt      test_rt_protocol         PASSED    00:00:06.334
+native_rt      test_rt_safety           PASSED    00:00:05.996
+native_rt      test_rt_simulation       PASSED    00:00:06.062
+native_rt      test_rt_startup_profile  PASSED    00:00:05.916
+native_rt      test_rt_start_once       PASSED    00:00:06.120
+native_rt      test_rt_trajectory       PASSED    00:00:06.133
+native_rt      test_rt_transport        PASSED    00:00:05.822
+native_rt      test_rt_usb              PASSED    00:00:06.086
+================ 128 test cases: 128 succeeded in 00:01:37.300 ================

@@ -113,13 +113,14 @@ Estimate estimatePose(const Params& p,const Zero& z,const Feedback& f,Pose seed,
     return result;
 }
 
-void Trajectory::reset(Pose q,const float counts[4]) {
+void Trajectory::reset(Pose q,const float counts[4],bool takeover) {
     pose_=q;
     velocity_={};
     std::copy_n(counts,4,goals_);
     std::fill_n(rates_,4,0.f);
     std::fill_n(alignment_,4,0.f);
     needs_alignment_=true;
+    takeover_=takeover;
     alignment_progress_=0;
     alignment_speed_=0;
 }
@@ -133,19 +134,21 @@ bool Trajectory::step(Pose target,const Params& p,const Zero& z,const float comp
                       float dt,bool stopping,bool home) {
     if (!std::isfinite(dt) || dt<=0 || dt>.1f || !insideWorkspace(p,pose_) ||
         (!stopping && !insideWorkspace(p,target))) return false;
-    const Limits lim=limits(p,home);
+    const Limits lim=limits(p,home || (takeover_ && aligning()));
     const float delay=dt+float(p.feedback_age_ms)*.001f;
     if (std::min({lim.xy,lim.yaw,lim.count,lim.axy,lim.ayaw,lim.acount})<=0) return false;
 
     // At takeover encoder measurements need not equal the model prediction.
     // Blend that one residual vector towards the mapped holding point before
-    // starting the homing motion. Each axis uses the same progress fraction.
+    // starting task-space motion. START uses the same bounded, slow takeover
+    // as homing; ordinary RUN resets still require a consistent mapped point.
+    // Each axis uses the same progress fraction.
     if (needs_alignment_) {
         float mapped[4],residual[4];
         if (!goalCounts(p,z,pose_,comp,mapped)) return false;
         for (int i=0;i<4;i++) residual[i]=mapped[i]-goals_[i];
         const float peak=maxAbs(residual);
-        if (peak>(home ? 500.f : 1.f)) return false;
+        if (peak>((home || takeover_) ? 500.f : 1.f)) return false;
         std::copy_n(residual,4,alignment_);
         alignment_progress_=peak>0.0001f ? 0.f : 1.f;
         needs_alignment_=false;
@@ -157,7 +160,14 @@ bool Trajectory::step(Pose target,const Params& p,const Zero& z,const float comp
         const float wish=stopping ? 0.f :
             std::min({remaining/dt,.9f*lim.count/peak,brakeSpeed(remaining,acc,delay)});
         float speed=std::clamp(wish,alignment_speed_-acc*dt,alignment_speed_+acc*dt);
-        const float progress=std::min(1.f,alignment_progress_+speed*dt);
+        float progress=std::min(1.f,alignment_progress_+speed*dt);
+        // Float progress otherwise stalls just below 1 when the final increment
+        // is smaller than one ULP. Finish only if this tick can also brake;
+        // the per-axis velocity, acceleration and travel checks still apply.
+        if(!stopping && numericallyNear(alignment_progress_,1.f) &&
+           alignment_speed_<=acc*dt && remaining/dt<=acc*dt) {
+            progress=1.f;speed=0;
+        }
         float mapped[4],next[4];
         if (!goalCounts(p,z,pose_,comp,mapped)) return false;
         for (int i=0;i<4;i++) {

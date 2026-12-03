@@ -1,5 +1,6 @@
 #pragma once
 #include "rt/types.h"
+#include "rt/startup_profile.h"
 
 namespace rt {
 float calibrationRampSeconds(float counts, const Params& params);
@@ -17,7 +18,8 @@ struct CalibrationStep {
 class Calibration {
 public:
     void begin(uint64_t now_us, const Zero& zero, const int32_t hold_goal[4],
-               const Params& params, uint32_t previous_revision = 0);
+               const Params& params, uint32_t previous_revision = 0,
+               const StartupTensionProfile* profile = nullptr);
     CalibrationStep tick(uint64_t now_us, const Feedback& feedback, const Estimate& estimate,
                          const Params& params, bool command_moving = false);
     const CalibrationData& result() const { return trial_; }
@@ -29,6 +31,7 @@ private:
     Zero zero_;
     CalibrationStep step_;
     CalibrationData trial_;
+    const StartupTensionProfile* profile_ = nullptr;
     uint64_t start_us_ = 0, last_us_ = 0, phase_us_[2] = {}, settle_start_us_ = 0;
     uint64_t still_start_us_ = 0, band_start_us_ = 0;
     bool tracking_still_ = false, tracking_band_ = false, waiting_ = false;

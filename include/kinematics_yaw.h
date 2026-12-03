@@ -99,8 +99,10 @@ public:
             // At nonzero residual, float length roundoff can hide a few
             // microns of XY improvement (e.g. 1.57 um at 1.02 mm residual).
             // Bound stagnation at 5 um, below half a count on the 9 mm winch;
-            // still enforce the unchanged per-cable residual limit below.
-            if (!improved) {
+            // Apply the same bound at the iteration limit: roundoff can also
+            // produce tiny accepted improvements without reaching 5e-5 mm.
+            // Still enforce the unchanged per-cable residual limit below.
+            if (!improved || iteration == 31) {
                 if (step <= 5e-3) { converged = true; break; }
                 return false;
             }

@@ -1,4 +1,5 @@
 #include "rt/runtime.h"
+#include "rt/bus_startup.h"
 #include "rt/controller.h"
 #include "rt/model.h"
 #include "rt/params_store.h"
@@ -184,8 +185,8 @@ void phaseEvents(State before,uint32_t prev_session,const Snapshot& s,bool did_s
         message(ending_seq,false,false,"EVT,%u,STOPPED,reason=%s",unsigned(ending_seq),s.pause_reason[0]?s.pause_reason:"USER");
 }
 void motion(void*) {
-    bool bus_ready=bus.initRealtime();
-    if(!bus_ready) controller.externalFault(Fault::BUS_CONFIG);
+    bool bus_ready=initializeBusAtBoot(bus,clockUs,[](uint32_t ms){vTaskDelay(pdMS_TO_TICKS(ms));});
+    if(busInitializationFault(bus,bus_ready)) controller.externalFault(Fault::BUS_CONFIG);
     uint32_t hz=controller.params().control_hz;
     schedule.reset(clockUs(),hz);
     Timing timing;
@@ -225,7 +226,7 @@ void motion(void*) {
             if(port!=DebugPort::Return) {lamp(in.estop?State::FAULT:State::DEBUG,began);continue;}
             bus_ready=bus.initRealtime();
             controller.debugExited();
-            if(!bus_ready) controller.externalFault(Fault::BUS_CONFIG);
+            if(busInitializationFault(bus,bus_ready)) controller.externalFault(Fault::BUS_CONFIG);
             if(debug_abort.exchange(false)) controller.externalFault(Fault::ESTOP);
             debug_port.store(DebugPort::Normal);
             message(0,false,false,"EVT,0,DEBUG_EXITED");
@@ -311,7 +312,10 @@ void motion(void*) {
         if(has_request && !error && req.cmd.kind==Kind::START) {
             start_seq=req.cmd.seq;ending_seq=0;
             message(start_seq,false,false,"EVT,%u,STARTING,session=%u",unsigned(start_seq),unsigned(out.snapshot.session));
-            message(start_seq,false,false,"EVT,%u,PHASE,name=HOMING",unsigned(start_seq));
+            if(out.snapshot.state==State::HOMING)
+                message(start_seq,false,false,"EVT,%u,PHASE,name=HOMING",unsigned(start_seq));
+            else if(out.snapshot.state==State::RUN)
+                message(start_seq,false,true,"EVT,%u,READY,session=%u",unsigned(start_seq),unsigned(out.snapshot.session));
         }
         if(has_request && !error && req.cmd.kind==Kind::TORQUE && req.cmd.value==0) ending_seq=req.cmd.seq;
         phaseEvents(before,prev_session,out.snapshot,stop);
@@ -331,10 +335,10 @@ void motion(void*) {
         if(controller.params().control_hz!=hz) {
             hz=controller.params().control_hz;schedule.reset(clockUs(),hz);last_overrun=false;
         }
-        if(!bus_ready && stoppedState(out.snapshot.state) && out.snapshot.sample_id%(hz*2)==0)
+        if(!bus_ready && (stoppedState(out.snapshot.state) || out.snapshot.state==State::FAULT) && out.snapshot.sample_id%(hz*2)==0) {
             bus_ready=bus.initRealtime();
-        if(!bus_ready && out.snapshot.state==State::FAULT && out.snapshot.sample_id%(hz*2)==0)
-            bus_ready=bus.initRealtime();
+            if(busInitializationFault(bus,bus_ready))controller.externalFault(Fault::BUS_CONFIG);
+        }
         previous_begin=began;previous_deadline=deadline;previous_period=1000000/hz;
     }
 }
@@ -558,7 +562,7 @@ void startRuntime() {
 #ifndef RT_ALLOW_200HZ
     if(params.control_hz==200) {params=Params{};loaded=false;}
 #endif
-    controller=Controller(params,esp_random());
+    controller=Controller(params,esp_random(),&benchStartupProfile);
     publish(controller.snapshot());
     if(!loaded)message(0,false,false,"EVT,0,PARAM_DEFAULTS");
     esp_timer_create_args_t args={};args.callback=&wake;args.name="rcm_tick";

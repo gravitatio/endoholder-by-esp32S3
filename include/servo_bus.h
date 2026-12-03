@@ -23,6 +23,7 @@ public:
     bool init();       // Serial1 + syncRead + Ping + 多圈模式检测/启用；返回四路全通
     bool initRealtime(); // Read-only configuration check; no EPROM changes.
     bool realtimeConfigOk() const { return realtimeConfigOk_; }
+    bool realtimeConfigMismatch() const { return realtimeConfigMismatch_; }
     void shutdown();   // 释放 syncRead 缓冲并结束 Serial1（DEBUG 透传前调用）
 
     bool ping(uint8_t id);
@@ -67,6 +68,7 @@ public:
 private:
     bool initialize(bool configure);
     bool realtimeConfigOk_=false;
+    bool realtimeConfigMismatch_=false;
     uint8_t syncReadBlock(int16_t pos[4], int16_t ld[4], int16_t speed[4], uint8_t moving[4]);
     bool enableMultiTurnOne(uint8_t id);
     bool multiTurnActiveOne(uint8_t id);

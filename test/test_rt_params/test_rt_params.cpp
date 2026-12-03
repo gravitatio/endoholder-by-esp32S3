@@ -57,6 +57,26 @@ void persistent_record_recovers_after_interrupted_save(){
     s.bytes[0][0]^=1;s.bytes[1][0]^=1;
     TEST_ASSERT_FALSE(loadParams(s,q));TEST_ASSERT_EQUAL_UINT32(0,q.revision);
 }
+void saved_old_defaults_require_explicit_geometry_and_load_update(){
+    FakeStore store;Params old;
+    old.revision=41;old.model_L=89;old.alpha_max=4;
+    old.load_high=200;old.hard_load=220;old.instant_load=300;
+    TEST_ASSERT_TRUE(saveParams(store,old));
+    Params loaded;TEST_ASSERT_TRUE(loadParams(store,loaded));
+    TEST_ASSERT_EQUAL_FLOAT(89,loaded.model_L);TEST_ASSERT_EQUAL_FLOAT(4,loaded.alpha_max);
+    TEST_ASSERT_EQUAL_FLOAT(200,loaded.load_high);TEST_ASSERT_EQUAL_FLOAT(220,loaded.hard_load);
+    TEST_ASSERT_EQUAL_FLOAT(300,loaded.instant_load);
+    ParamContext context;context.state=State::HOLD;Params changed;bool invalid=false;
+    const char* values="model_L=117,alpha_max=6,load_high=500,hard_load=550,instant_load=600";
+    TEST_ASSERT_NULL(updateParams(loaded,41,values,context,changed,invalid));
+    TEST_ASSERT_TRUE(invalid);TEST_ASSERT_EQUAL_UINT32(42,changed.revision);
+    TEST_ASSERT_EQUAL_FLOAT(117,changed.model_L);TEST_ASSERT_EQUAL_FLOAT(6,changed.alpha_max);
+    TEST_ASSERT_EQUAL_FLOAT(500,changed.load_high);TEST_ASSERT_EQUAL_FLOAT(550,changed.hard_load);
+    TEST_ASSERT_EQUAL_FLOAT(600,changed.instant_load);
+    TEST_ASSERT_TRUE(saveParams(store,changed));TEST_ASSERT_TRUE(loadParams(store,loaded));
+    char expected[160],actual[160];
+    for(size_t i=0;i<paramCount();++i){formatParam(changed,i,expected,sizeof(expected));formatParam(loaded,i,actual,sizeof(actual));TEST_ASSERT_EQUAL_STRING(expected,actual);}
+}
 void calibration_limits_can_be_tuned_while_stopped(){
     Params p,q;ParamContext ctx;bool invalid=false;
     const char* values="calibration_xy_mm=3,calibration_yaw_deg=8,calibration_settle_ms=300";
@@ -127,11 +147,11 @@ void runtime_band_updates_do_not_change_calibration_or_pause_limits(){
     Params p,q;ParamContext ctx;ctx.state=State::RUN;bool invalid=false;
     TEST_ASSERT_NULL(updateParams(p,0,"tension_low=48,tension_high=72,tension_recover_low=54,tension_recover_high=66",ctx,q,invalid));
     TEST_ASSERT_FALSE(invalid);TEST_ASSERT_EQUAL_FLOAT(40,q.recover_low);
-    TEST_ASSERT_EQUAL_FLOAT(80,q.recover_high);TEST_ASSERT_EQUAL_FLOAT(200,q.load_high);
+    TEST_ASSERT_EQUAL_FLOAT(80,q.recover_high);TEST_ASSERT_EQUAL_FLOAT(500,q.load_high);
     FakeStore s;TEST_ASSERT_TRUE(saveParams(s,q));Params back;TEST_ASSERT_TRUE(loadParams(s,back));
     TEST_ASSERT_EQUAL_FLOAT(48,back.tension_low);TEST_ASSERT_EQUAL_FLOAT(66,back.tension_recover_high);
     for(const char* bad:{"tension_low=-1","tension_low=55","tension_recover_low=61",
-                        "tension_recover_high=59","tension_high=65","tension_high=201"})
+                        "tension_recover_high=59","tension_high=65","tension_high=501"})
         TEST_ASSERT_EQUAL_STRING("INVALID_CONFIG",updateParams(p,0,bad,ctx,q,invalid));
 }
-int main(){UNITY_BEGIN();RUN_TEST(runtime_band_updates_do_not_change_calibration_or_pause_limits);RUN_TEST(settling_budget_and_thresholds_are_stopped_parameters);RUN_TEST(legacy_saved_parameters_keep_values_and_gain_calibration_defaults);RUN_TEST(transactional_updates);RUN_TEST(stopped_parameters_and_recovery);RUN_TEST(persistent_record_recovers_after_interrupted_save);RUN_TEST(calibration_limits_can_be_tuned_while_stopped);return UNITY_END();}
+int main(){UNITY_BEGIN();RUN_TEST(saved_old_defaults_require_explicit_geometry_and_load_update);RUN_TEST(runtime_band_updates_do_not_change_calibration_or_pause_limits);RUN_TEST(settling_budget_and_thresholds_are_stopped_parameters);RUN_TEST(legacy_saved_parameters_keep_values_and_gain_calibration_defaults);RUN_TEST(transactional_updates);RUN_TEST(stopped_parameters_and_recovery);RUN_TEST(persistent_record_recovers_after_interrupted_save);RUN_TEST(calibration_limits_can_be_tuned_while_stopped);return UNITY_END();}

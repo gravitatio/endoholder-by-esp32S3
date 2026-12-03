@@ -149,7 +149,7 @@ void retry_does_not_repeat_zero_or_start() {
 }
 void fault_stops_continuous_feed_and_reset_does_not_restart() {
     Session s;s.ready();s.command("FEED,200,0\n");s.tick();TEST_ASSERT_TRUE(s.feeding);
-    s.load[1]=300;s.tick();TEST_ASSERT_EQUAL(int(State::FAULT),int(s.controller.snapshot().state));
+    s.load[1]=600;s.tick();TEST_ASSERT_EQUAL(int(State::FAULT),int(s.controller.snapshot().state));
     TEST_ASSERT_FALSE(s.feeding);TEST_ASSERT_EQUAL(0,s.controller.snapshot().session);
     s.load[1]=60;for(int i=0;i<15;i++)s.tick();
     s.command("RESET,201\n");TEST_ASSERT_EQUAL(int(State::HOLD),int(s.controller.snapshot().state));

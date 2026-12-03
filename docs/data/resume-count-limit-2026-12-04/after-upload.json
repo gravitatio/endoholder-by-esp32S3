@@ -1,0 +1,83 @@
+{
+  "port": "COM16",
+  "duration_s": 15,
+  "hello_sent": 15,
+  "counts": {
+    "INFO": 15,
+    "STATE": 142,
+    "CABLE": 142
+  },
+  "boots": [
+    "772559192"
+  ],
+  "faults": [
+    "NONE"
+  ],
+  "errors": [],
+  "max_cable_gap_ms": 203.0,
+  "latest": {
+    "INFO": {
+      "proto": "2",
+      "boot": "772559192",
+      "session": "0",
+      "state": "IDLE",
+      "cap": "TARGET|CAL_GET|PARAM|DEBUG|FEED|TORQUE|HB|STOP"
+    },
+    "STATE": {
+      "boot": "772559192",
+      "session": "0",
+      "t_us": "22626474",
+      "state": "IDLE",
+      "zero_valid": "0",
+      "cal_valid": "0",
+      "pose_valid": "0",
+      "rx_seq": "0",
+      "applied_seq": "0",
+      "q_target": "?",
+      "q_ref": "?",
+      "q_est": "?",
+      "heartbeat_age_ms": "22626",
+      "target_age_ms": "?",
+      "paused": "0",
+      "param_rev": "4",
+      "fault": "NONE",
+      "fault_latched": "0",
+      "reset_allowed": "0",
+      "load_pause": "0",
+      "pause_reason": "NONE",
+      "step_running": "0",
+      "step_position": "0"
+    },
+    "CABLE": {
+      "p": "1327/2881/1899/2907",
+      "goal": "0/0/0/0",
+      "speed": "0/0/0/0",
+      "signed_load": "0/0/0/0",
+      "load": "0/0/0/0",
+      "load_filtered": "0/0/0/0",
+      "alpha": "1/1/1/1",
+      "comp_mm": "0/0/0/0",
+      "learn_state": "TIGHTEN/TIGHTEN/TIGHTEN/TIGHTEN",
+      "learn_allowed": "0/0/0/0",
+      "freeze_reason": "MODE/MODE/MODE/MODE",
+      "fresh_mask": "15",
+      "age_ms": "0/0/0/0",
+      "voltage": "122/122/122/122",
+      "temp": "38/38/38/39",
+      "status": "0/0/0/0",
+      "moving": "0/0/0/0",
+      "read_us": "1712",
+      "calc_us": "289",
+      "write_us": "5",
+      "cycle_us": "2087",
+      "max_cycle_us": "2460",
+      "lateness_us": "46",
+      "deadline_miss": "0",
+      "estimator_us": "0",
+      "max_estimator_us": "0",
+      "telemetry_drop": "82",
+      "event_drop": "0",
+      "superseded": "0"
+    }
+  }
+}

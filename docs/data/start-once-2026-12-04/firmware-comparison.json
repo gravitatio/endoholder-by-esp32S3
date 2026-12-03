@@ -1,0 +1,17 @@
+{
+  "flash_matches_previous_build": true,
+  "flash_read_sha256": "a83929affa6d295fa770e09505e25e4269507d7fd0a11212846fe14b47f50dfe",
+  "previous_build_sha256": "a83929affa6d295fa770e09505e25e4269507d7fd0a11212846fe14b47f50dfe",
+  "flashed": {
+    "app_desc_offset": 32,
+    "time": "12:12:53",
+    "date": "Mar  5 2024",
+    "elf_sha256": "c3cec1a3bfd543df317ef8175353f2f28c1ccb410ffb232115b453a7517ec33e"
+  },
+  "previous_build": {
+    "app_desc_offset": 32,
+    "time": "12:12:53",
+    "date": "Mar  5 2024",
+    "elf_sha256": "c3cec1a3bfd543df317ef8175353f2f28c1ccb410ffb232115b453a7517ec33e"
+  }
+}

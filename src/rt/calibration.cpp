@@ -29,8 +29,9 @@ float calibrationRampSeconds(float counts,const Params& p) {
 }
 
 void Calibration::begin(uint64_t now, const Zero& zero, const int32_t hold[4],
-                        const Params& params, uint32_t previous_revision) {
+                        const Params& params, uint32_t previous_revision, const StartupTensionProfile* profile) {
     *this = Calibration{};
+    profile_ = profile && profile->matches(params) ? profile : nullptr;
     zero_ = zero;
     start_us_ = last_us_ = now;
     trial_.revision = previous_revision + 1;
@@ -128,6 +129,46 @@ CalibrationStep Calibration::tick(uint64_t now, const Feedback& feedback,
     float load_mean[4];
     for(unsigned i=0;i<4;++i)load_mean[i]=float(sample_sum_[i])/sample_count_;
     sample_count_=0;
+
+    // One feed-forward approach from a fresh stopped observation. The hint is
+    // relative to ZERO, never added to the previous goal or used as final CAL.
+    if(profile_) {
+        const auto* profile=profile_;
+        profile_=nullptr;
+        int32_t next[4];std::copy_n(step_.goal,4,next);
+        bool move=false,within_limits=true;
+        for(unsigned i=0;i<4;++i) {
+            if(load_mean[i]>=params.recover_low)continue;
+            const float target=zero_.pos[i]-params.length_sign[i]*profile->c0_mm[i]*countsPerMm(params);
+            if(!std::isfinite(target) || std::abs(target)>SERVO_MULTI_MAX_COUNTS) {within_limits=false;break;}
+            const int32_t goal=int32_t(std::lround(target));
+            const int32_t delta=goal-step_.goal[i];
+            if(-params.length_sign[i]*delta<=0)continue; // Already beyond the hint: use Load feedback.
+            if(std::abs(goal-zero_.pos[i])>=params.comp_max_counts ||
+               std::abs(goal-zero_.pos[i])>SERVO_TRAVEL_LIMIT_COUNTS ||
+               std::abs(delta)>travel_budget[coarse]-travel_[i][coarse]) {within_limits=false;break;}
+            next[i]=goal;move=true;
+        }
+        if(move && within_limits) {
+            Feedback candidate=feedback;
+            std::copy_n(next,4,candidate.pos); // Include outstanding goal-to-encoder error.
+            const auto predicted=estimatePose(params,zero_,candidate,estimate.pose,now);
+            if(predicted.valid && poseWithin(predicted.pose,params,.9f)) {
+                for(unsigned i=0;i<4;++i) {
+                    const int32_t delta=next[i]-step_.goal[i];
+                    travel_[i][coarse]+=std::abs(delta);
+                    if(delta)previous_direction_[i]=1;
+                    step_.goal[i]=next[i];
+                }
+                step_.write=true;step_.axis=last_axis_=255;phase_=coarse;
+                waiting_=true;settle_timer_started_=false;
+                tracking_still_=tracking_band_=false;
+            }
+            // At most one extra FK evaluation in this tick. If the combined
+            // approach is unsuitable, normal small-step search resumes later.
+            return step_;
+        }
+    }
 
     bool needs_adjustment=false;
     for(unsigned i=0;i<4;++i)

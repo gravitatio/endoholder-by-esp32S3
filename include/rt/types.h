@@ -9,18 +9,18 @@ struct Params {
     // 100 rpm * 4096 counts/rev / 60, rounded down for the integer GUI editor.
     float vmax_count=6826, amax_count=2000;
     float home_vmax_xy=2, home_vmax_yaw=5, home_vmax_count=500;
-    float load_low=20, load_target=60, load_high=200, recover_low=40, recover_high=80;
+    float load_low=20, load_target=60, load_high=500, recover_low=40, recover_high=80;
     uint32_t filter_tau_ms=100, confirm_ms=200, settle_ms=100;
-    float alpha_min=-4.f, alpha_max=4.f, comp_step_frac=0.1f;
+    float alpha_min=-4.f, alpha_max=6.f, comp_step_frac=0.1f;
     float comp_rate_counts=10, comp_max_counts=350;
     uint32_t control_hz=100, estimator_hz=20, learn_hz=20, telemetry_hz=10;
     bool learn_while_moving=false;
     float run_radius_mm=30, run_yaw_limit_deg=180;
-    float model_R=68.9f, model_r=16, model_h=95.75f, model_L=89;
+    float model_R=68.9f, model_r=16, model_h=95.75f, model_L=117;
     float yaw_radius=7, winch_radius=9;
     int8_t length_sign[4]={-1,-1,-1,-1};
     float Lfixed[4]={};
-    float hard_load=220, instant_load=300;
+    float hard_load=550, instant_load=600;
     uint32_t hard_confirm_ms=30, feedback_age_ms=30, heartbeat_ms=250, target_ttl_ms=250;
     uint32_t calibration_timeout_ms=60000, recovery_timeout_ms=55000;
     float calibration_xy_mm=5, calibration_yaw_deg=10;

@@ -8,6 +8,7 @@ using namespace rt;
 void setUp() {} void tearDown() {}
 Params tightRegressionParams() {
     Params p;p.load_high=100;p.recover_low=55;p.recover_high=65;
+    p.hard_load=220;p.instant_load=300;
     p.calibration_xy_mm=.5f;p.calibration_yaw_deg=.5f;
     p.calibration_settle_ms=100;p.calibration_timeout_ms=30000;return p;
 }
@@ -25,7 +26,7 @@ void hb_loss_does_not_resume(){Rig r;r.ready();for(int i=0;i<30;i++)r.tick(nullp
 void stale_feedback_never_written_as_actual(){Rig r;r.ready();r.in.feedback.fresh_mask=7;r.tick();TEST_ASSERT_FALSE(r.out.write);for(int i=0;i<4;i++){r.in.now_us+=10000;r.out=r.c.tick(r.in);}TEST_ASSERT_EQUAL(int(State::FAULT),int(r.c.snapshot().state));TEST_ASSERT_FALSE(r.out.write);}
 void reset_never_moves(){Rig r;r.ready();r.in.feedback.abs_load[0]=300;r.tick();TEST_ASSERT_EQUAL(int(State::FAULT),int(r.c.snapshot().state));r.tick("RESET,10");TEST_ASSERT_NOT_NULL(r.c.commandError());r.in.feedback.abs_load[0]=60;for(int i=0;i<15;i++)r.tick();r.tick("RESET,11");TEST_ASSERT_NULL(r.c.commandError());TEST_ASSERT_FALSE(r.out.write);TEST_ASSERT_EQUAL(-1,r.out.torque);TEST_ASSERT_EQUAL(int(State::HOLD),int(r.c.snapshot().state));}
 void target_during_start_rejected(){Rig r;for(int i=0;i<12;i++)r.tick();r.tick("ZERO,1");r.tick("START,2");r.target();TEST_ASSERT_NOT_NULL(r.c.targetError());}
-void torque_off_cancels_running_and_zero(){Rig r;r.ready();r.target();r.tick("TORQUE,10,0");TEST_ASSERT_FALSE(r.out.write);TEST_ASSERT_EQUAL(0,r.out.torque);TEST_ASSERT_FALSE(r.c.zero().valid);TEST_ASSERT_EQUAL(0,r.c.snapshot().session);}
+void torque_off_cancels_running_and_preserves_zero(){Rig r;r.ready();r.target();r.tick("TORQUE,10,0");TEST_ASSERT_FALSE(r.out.write);TEST_ASSERT_EQUAL(0,r.out.torque);TEST_ASSERT_TRUE(r.c.zero().valid);TEST_ASSERT_TRUE(r.c.calibration().valid);TEST_ASSERT_EQUAL(0,r.c.snapshot().session);}
 void late_frame_stop_does_not_advance_reference(){Rig r;r.ready();r.target();auto pose=r.c.snapshot().q_ref;r.in.now_us+=40000;r.in.stop_requested=true;r.tick();TEST_ASSERT_FALSE(r.out.write);TEST_ASSERT_FLOAT_WITHIN(.0001f,pose.x_mm,r.c.snapshot().q_ref.x_mm);}
 void count_jump_requires_zero_but_reset_can_clear(){Rig r;r.ready();r.in.feedback.pos[0]+=4096;r.tick();TEST_ASSERT_EQUAL(int(Fault::COUNT_JUMP),int(r.c.snapshot().fault));TEST_ASSERT_FALSE(r.c.zero().valid);for(int i=0;i<15;i++)r.tick();r.tick("RESET,10");TEST_ASSERT_NULL(r.c.commandError());TEST_ASSERT_FALSE(r.c.zero().valid);}
 void learning_rate_not_divided_by_control_to_learning_ratio(){
@@ -94,7 +95,7 @@ void low_load_calibration_with_full_encoder_response_keeps_pose_in_bounds() {
     r.tick("STOP,90");for(int i=0;i<15;i++)r.tick();
     r.tick("START,91");for(int i=0;i<300 && r.c.snapshot().state!=State::RUN;i++)r.tick();
     TEST_ASSERT_EQUAL(int(State::RUN),int(r.c.snapshot().state));
-    TEST_ASSERT_EQUAL(2,r.c.calibration().revision);
+    TEST_ASSERT_EQUAL(1,r.c.calibration().revision);
     TEST_ASSERT_EQUAL(2000,r.c.zero().pos[0]);
     r.c.externalFault(Fault::CAL_POSE);r.tick();
     for(int i=0;i<15;i++)r.tick();
@@ -106,7 +107,7 @@ void low_load_calibration_with_full_encoder_response_keeps_pose_in_bounds() {
     r.tick("START,93");TEST_ASSERT_NULL(r.c.commandError());
     for(int i=0;i<500 && r.c.snapshot().state!=State::RUN;i++)r.tick();
     TEST_ASSERT_EQUAL_MESSAGE(int(State::RUN),int(r.c.snapshot().state),faultName(r.c.snapshot().fault));
-    TEST_ASSERT_EQUAL(3,r.c.calibration().revision);
+    TEST_ASSERT_EQUAL(1,r.c.calibration().revision);
     TEST_ASSERT_EQUAL(2000,r.c.zero().pos[0]);
 }
 void calibration_budget_case(int scenario) {
@@ -161,10 +162,10 @@ void fault_keeps_load_filter_live_without_learning_or_motion() {
 
 void default_load_threshold_tolerates_drive_load_but_stops_sustained_high_load(){
     Rig r;r.c=Controller(Params{});r.ready();
-    r.in.feedback.abs_load[0]=200;r.in.feedback.speed[0]=200;
+    r.in.feedback.abs_load[0]=500;r.in.feedback.speed[0]=200;
     for(int n=0;n<80;++n){r.target(100+n);TEST_ASSERT_EQUAL(int(State::RUN),int(r.c.snapshot().state));TEST_ASSERT_FALSE(r.c.snapshot().load_pause);}
     TEST_ASSERT_FLOAT_WITHIN(.0001f,1.f,r.c.snapshot().alpha[0]);
-    r.in.feedback.abs_load[0]=201;
+    r.in.feedback.abs_load[0]=501;
     for(int n=0;n<100 && r.c.snapshot().state==State::RUN;++n)r.target(200+n);
     TEST_ASSERT_TRUE(r.c.snapshot().load_pause);
     TEST_ASSERT_EQUAL_STRING("LOAD",r.c.snapshot().pause_reason);
@@ -203,4 +204,4 @@ void calibration_accepts_mechanical_motion_after_the_command_ramp() {
     TEST_ASSERT_EQUAL_INT32(2024,r.c.calibration().goal[0]);
     TEST_ASSERT_EQUAL_INT32(2000,r.c.zero().pos[0]);
 }
-int main(){UNITY_BEGIN();RUN_TEST(calibration_accepts_mechanical_motion_after_the_command_ramp);RUN_TEST(larger_slack_takeup_can_finish_with_default_calibration_limits);RUN_TEST(default_load_threshold_tolerates_drive_load_but_stops_sustained_high_load);RUN_TEST(four_cables_can_each_finish_fine_adjustment);RUN_TEST(coarse_then_gradual_load_rise_finishes);RUN_TEST(low_load_calibration_with_full_encoder_response_keeps_pose_in_bounds);RUN_TEST(fault_keeps_load_filter_live_without_learning_or_motion);RUN_TEST(heartbeat_received_after_tick_timestamp_does_not_underflow);RUN_TEST(zero_and_start_no_init);RUN_TEST(ttl_pause_keeps_session_and_resumes);RUN_TEST(stop_invalidates_late_target);RUN_TEST(hb_loss_does_not_resume);RUN_TEST(stale_feedback_never_written_as_actual);RUN_TEST(reset_never_moves);RUN_TEST(target_during_start_rejected);RUN_TEST(torque_off_cancels_running_and_zero);RUN_TEST(late_frame_stop_does_not_advance_reference);RUN_TEST(count_jump_requires_zero_but_reset_can_clear);RUN_TEST(learning_rate_not_divided_by_control_to_learning_ratio);RUN_TEST(stopped_stop_does_not_resurrect_fault_velocity);RUN_TEST(missed_start_never_enables_old_goal);RUN_TEST(expired_session_rejects_feed_same_tick);RUN_TEST(second_fault_invalidates_zero);RUN_TEST(rotating_missing_axis_is_not_complete_feedback);RUN_TEST(coarse_calibration_can_move_and_settle_with_external_acceleration);RUN_TEST(late_heartbeat_does_not_revive_session);RUN_TEST(start_with_continuous_offset_can_home);return UNITY_END();}
+int main(){UNITY_BEGIN();RUN_TEST(calibration_accepts_mechanical_motion_after_the_command_ramp);RUN_TEST(larger_slack_takeup_can_finish_with_default_calibration_limits);RUN_TEST(default_load_threshold_tolerates_drive_load_but_stops_sustained_high_load);RUN_TEST(four_cables_can_each_finish_fine_adjustment);RUN_TEST(coarse_then_gradual_load_rise_finishes);RUN_TEST(low_load_calibration_with_full_encoder_response_keeps_pose_in_bounds);RUN_TEST(fault_keeps_load_filter_live_without_learning_or_motion);RUN_TEST(heartbeat_received_after_tick_timestamp_does_not_underflow);RUN_TEST(zero_and_start_no_init);RUN_TEST(ttl_pause_keeps_session_and_resumes);RUN_TEST(stop_invalidates_late_target);RUN_TEST(hb_loss_does_not_resume);RUN_TEST(stale_feedback_never_written_as_actual);RUN_TEST(reset_never_moves);RUN_TEST(target_during_start_rejected);RUN_TEST(torque_off_cancels_running_and_preserves_zero);RUN_TEST(late_frame_stop_does_not_advance_reference);RUN_TEST(count_jump_requires_zero_but_reset_can_clear);RUN_TEST(learning_rate_not_divided_by_control_to_learning_ratio);RUN_TEST(stopped_stop_does_not_resurrect_fault_velocity);RUN_TEST(missed_start_never_enables_old_goal);RUN_TEST(expired_session_rejects_feed_same_tick);RUN_TEST(second_fault_invalidates_zero);RUN_TEST(rotating_missing_axis_is_not_complete_feedback);RUN_TEST(coarse_calibration_can_move_and_settle_with_external_acceleration);RUN_TEST(late_heartbeat_does_not_revive_session);RUN_TEST(start_with_continuous_offset_can_home);return UNITY_END();}

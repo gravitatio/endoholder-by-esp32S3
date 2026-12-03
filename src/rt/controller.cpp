@@ -94,24 +94,46 @@ void Controller::command(const Command& c,const TickInput& in,bool still,TickOut
         if(!zero_.valid || !in.bus_ready) {reject("NOT_READY");break;}
         if(!good) {reject("NO_FEEDBACK");break;}
         if(!still) {reject("BUSY");break;}
+        const bool prepared=cal_.valid;
         float comp[4],mapped[4],current[4];compensation_.values(comp);
-        if(!goalCounts(params_,zero_,{},comp,mapped)) {reject("NOT_READY");break;}
-        bool near=true;
-        for(int i=0;i<4;i++) if(std::abs(in.feedback.pos[i]-mapped[i])>500) near=false;
-        if(!near) {reject("OUT_OF_RANGE");break;}
         auto e=estimatePose(params_,zero_,in.feedback,snap_.q_ref,in.now_us);
         if(!e.valid) {reject("NOT_READY");break;}
         Pose q=e.pose;
-        if(cal_.valid) {q.x_mm-=cal_.pose.x_mm;q.y_mm-=cal_.pose.y_mm;q.yaw_deg-=cal_.pose.yaw_deg;}
+        if(prepared) {
+            // STOP/heartbeat/fault RESET end a session, not this boot's CAL.
+            // Keep the stopped reference when feedback still tracks it; raw
+            // encoder FK includes tension and must not redefine the reference.
+            q=trajectory_.pose();
+            if(!goalCounts(params_,zero_,q,comp,mapped)) {reject("NOT_READY");break;}
+            bool tracking=true;
+            for(int i=0;i<4;i++) if(std::abs(in.feedback.pos[i]+cal_.error[i]-mapped[i])>20) tracking=false;
+            if(!tracking) {
+                float ratio[4];
+                if(!compensationRatios(params_,q,ratio)) {reject("NOT_READY");break;}
+                Feedback geometric=in.feedback;
+                for(int i=0;i<4;i++) geometric.pos[i]+=cal_.error[i]+int32_t(std::lround(params_.length_sign[i]*comp[i]*ratio[i]*countsPerMm(params_)));
+                const auto actual=estimatePose(params_,zero_,geometric,q,in.now_us);
+                if(!actual.valid) {reject("NOT_READY");break;}
+                q=actual.pose;
+            }
+        } else {
+            if(!goalCounts(params_,zero_,{},comp,mapped)) {reject("NOT_READY");break;}
+            bool near=true,at_zero=true;
+            for(int i=0;i<4;i++) {
+                const auto distance=std::abs(in.feedback.pos[i]-mapped[i]);
+                if(distance>500)near=false;
+                if(distance>20)at_zero=false;
+            }
+            if(!near) {reject("OUT_OF_RANGE");break;}
+            if(at_zero)q={};
+        }
         if(!insideWorkspace(params_,q)) {reject("OUT_OF_RANGE");break;}
-        bool at_zero=true;for(int i=0;i<4;i++) if(std::abs(in.feedback.pos[i]-mapped[i])>20)at_zero=false;
-        if(at_zero) q={};
-        copyPoseCounts(in.feedback,current);trajectory_.reset(q,current);
-        snap_.state=State::HOMING;snap_.session=++session_counter_;if(!snap_.session)snap_.session=++session_counter_;
+        copyPoseCounts(in.feedback,current);trajectory_.reset(q,current,true);
+        snap_.state=prepared?State::RUN:State::HOMING;snap_.session=++session_counter_;if(!snap_.session)snap_.session=++session_counter_;
         heartbeat_us_=in.now_us;target_valid_=have_target_seq_=false; snap_.load_pause=false;
-        snap_.fault=Fault::NONE; snap_.estimate=e; snap_.q_ref=q; snap_.q_target={};snap_.velocity={};
+        snap_.fault=Fault::NONE; snap_.estimate=e; snap_.q_ref=q; snap_.q_target=q;snap_.velocity={};
         snap_.pause_reason[0]=0;pose_error_=false;compensation_.clearConfirmation();
-        cal_stopping_=false;
+        cal_stopping_=false;comp_window_remaining_=0;learn_us_=in.now_us;
         writeGoals(current,trajectory_.rates(),out);out.torque=1;torque_on_=true;break;
     }
     case Kind::STOP: stop(out,"USER");break;
@@ -120,8 +142,9 @@ void Controller::command(const Command& c,const TickInput& in,bool still,TickOut
         snap_.fault=Fault::NONE;snap_.state=State::HOLD;safety_.reset();stillness_.reset();out.write=false;break;
     case Kind::TORQUE:
         if(c.value==0) {
-            stop(out,"TORQUE");zero_.valid=cal_.valid=false;snap_.estimate={};
-            compensation_.reset({});out.write=false;out.torque=0;torque_on_=false;
+            // Disabling torque does not reset the powered servo's encoder.
+            // Keep this boot's reference; COUNT_JUMP still invalidates it.
+            stop(out,"TORQUE");out.write=false;out.torque=0;torque_on_=false;
             if(snap_.state!=State::FAULT)snap_.state=State::HOLD;
         } else {
             if(!stoppedState(snap_.state)) {reject("NOT_RUNNING");break;}
@@ -229,7 +252,13 @@ TickOutput Controller::tick(const TickInput& in,const Command* cmd) {
     }
     if(target_valid_ && in.now_us-target_.received_us>=uint64_t(target_.ttl_ms)*1000 && snap_.state==State::RUN) {
         if(snap_.load_pause) stop(out,"TARGET");
-        else {snap_.state=State::PAUSED;trajectory_.reset(trajectory_.pose(),trajectory_.goals());std::strcpy(snap_.pause_reason,"TARGET");}
+        else {
+            snap_.state=State::PAUSED;
+            // A short-lived target may expire before START takeover finishes.
+            // Resume the remaining bounded alignment when the next target arrives.
+            trajectory_.reset(trajectory_.pose(),trajectory_.goals(),trajectory_.aligning());
+            std::strcpy(snap_.pause_reason,"TARGET");
+        }
     }
     // First missing frame freezes both progress and learning. Never send cached feedback as a hold point.
     if(!good || in.deadline_missed || dt<=0 || dt>2.0f/params_.control_hz) {out.write=false;publish(in,out);return out;}
@@ -256,7 +285,8 @@ TickOutput Controller::tick(const TickInput& in,const Command* cmd) {
             if(trajectory_.atRest() && xy(trajectory_.pose())<.01f && std::abs(trajectory_.pose().yaw_deg)<.01f && still) {
                 snap_.state=State::CALIBRATING;
                 for(int i=0;i<4;i++){cal_requested_[i]=snap_.goal[i];cal_goals_[i]=float(snap_.goal[i]);cal_rates_[i]=0;}
-                calibration_.begin(in.now_us,zero_,cal_requested_,params_,cal_.revision);cal_slewing_=false;
+                calibration_.begin(in.now_us,zero_,cal_requested_,params_,cal_.revision,
+                                   cal_.valid?nullptr:startup_profile_);cal_slewing_=false;
             }
         }
     } else if(snap_.state==State::CALIBRATING) {
@@ -298,8 +328,10 @@ TickOutput Controller::tick(const TickInput& in,const Command* cmd) {
         const Pose oldVelocity=trajectory_.velocity();
         bool reference_still=xy(oldVelocity)<1.e-5f && std::abs(oldVelocity.yaw_deg)<1.e-5f;
         bool path_waiting=!target_valid_ || (distance(target_.pose,trajectory_.pose())<.001f && std::abs(target_.pose.yaw_deg-trajectory_.pose().yaw_deg)<.001f) || snap_.load_pause;
-        bool learning=(snap_.state==State::RUN && reference_still && still && path_waiting);
-        bool slow=(params_.learn_while_moving && snap_.state==State::RUN && xy(oldVelocity)<=1 && std::abs(oldVelocity.yaw_deg)<=2);
+        // Keep the mapped endpoint fixed while taking over measured counts.
+        // A zero task-space velocity does not mean the cables have settled yet.
+        bool learning=(snap_.state==State::RUN && !trajectory_.aligning() && reference_still && still && path_waiting);
+        bool slow=(params_.learn_while_moving && snap_.state==State::RUN && !trajectory_.aligning() && xy(oldVelocity)<=1 && std::abs(oldVelocity.yaw_deg)<=2);
         if(!slow) motion_gate_us_=0;else if(!motion_gate_us_)motion_gate_us_=in.now_us;
         learning=learning || (slow && motion_gate_us_ && in.now_us-motion_gate_us_>=200000);
         const uint64_t learnPeriod=1000000/params_.learn_hz;

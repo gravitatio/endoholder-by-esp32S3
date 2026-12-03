@@ -115,6 +115,31 @@ class TestInfo:
 
 
 class TestSessionAdopt:
+    def test_prepared_start_ready_without_phase_seeds_current_pose(self, h):
+        h.info()
+        h.feed("STATE,1,boot=1,session=0,state=HOLD,q_ref=0/0/0,param_rev=0,fault=NONE")
+        h.feed("EVT,51,STARTING,session=9")
+        h.feed("EVT,51,READY,session=9")
+        assert h.sess.ready
+        assert h.sess.pending_target is None
+        h.feed("STATE,2,boot=1,session=9,state=RUN,q_ref=0/0/90,param_rev=0,fault=NONE")
+        assert h.sess.pending_target.yaw == 90
+        assert "phase" not in h.kinds()
+
+    @pytest.mark.parametrize("fault", ["BUS_CONFIG", "WRITE_FAILED", "MODEL"])
+    def test_recoverable_fault_preserves_valid_zero_hint(self, h, fault):
+        h.info()
+        h.feed(f"STATE,1,boot=1,session=0,state=FAULT,zero_valid=1,cal_valid=1,param_rev=0,fault={fault}")
+        record = [value for kind, value in h.events if kind == "fault"][-1]
+        assert not record.needs_rezero
+
+    @pytest.mark.parametrize("fault", ["COUNT_JUMP", "BUS_CONFIG", "HARD_LOAD"])
+    def test_missing_zero_is_reported_from_actual_device_state(self, h, fault):
+        h.info()
+        h.feed(f"STATE,1,boot=1,session=0,state=FAULT,zero_valid=0,cal_valid=0,param_rev=0,fault={fault}")
+        record = [value for kind, value in h.events if kind == "fault"][-1]
+        assert record.needs_rezero
+
     def test_starting_ready(self, h):
         h.info()
         h.feed("EVT,51,STARTING,session=7")

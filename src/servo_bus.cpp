@@ -5,6 +5,7 @@
 
 #include "servo_bus.h"
 #include "device_math.h"
+#include "servo_configuration.h"
 #include <esp_timer.h>
 
 namespace {
@@ -40,32 +41,41 @@ bool ServoBus::initialize(bool configure) {
     busErrors_   = 0;
 
     int ok = 0;
-    for (int i = 0; i < kServoCount; ++i)
-        if (ping(SERVO_IDS[i])) ++ok;
+    bool pinged[kServoCount]={};
+    for (int i = 0; i < kServoCount; ++i) {
+        pinged[i]=ping(SERVO_IDS[i]);
+        if (pinged[i]) ++ok;
+    }
 
     // 多圈模式：检测并按需写 EPROM（地址 9/11 = 0），逐路读回校验，失败者置 0
     uint8_t mask = 0;
-    for (int i = 0; i < kServoCount; ++i) {
-        bool mt = configure && SERVO_MULTI_TURN_ENABLE ? enableMultiTurnOne(SERVO_IDS[i])
-                                          : multiTurnActiveOne(SERVO_IDS[i]);
-        if (mt) mask |= (uint8_t)(1u << i);
-    }
-    multiTurnMask_ = mask;
-    realtimeConfigOk_=mask==0x0F;
-    if (!configure) {
+    realtimeConfigMismatch_=false;
+    realtimeConfigOk_=true;
+    if (configure) {
+        for (int i=0;i<kServoCount;++i) {
+            const bool mt=SERVO_MULTI_TURN_ENABLE?enableMultiTurnOne(SERVO_IDS[i]):multiTurnActiveOne(SERVO_IDS[i]);
+            if(mt)mask|=uint8_t(1u<<i);
+        }
+        realtimeConfigOk_=mask==0x0F;
+    } else {
         for (int i=0;i<4;++i) {
+            const int mn=bus_.readWord(SERVO_IDS[i],SMS_STS_MIN_ANGLE_LIMIT_L);
+            const int mx=bus_.readWord(SERVO_IDS[i],SMS_STS_MAX_ANGLE_LIMIT_L);
             int ph=bus_.readByte(SERVO_IDS[i],18), md=bus_.readByte(SERVO_IDS[i],33);
             phase[i]=uint8_t(ph); mode[i]=uint8_t(md);
-            // The speed conversion and winding conventions were established for 0x7D.
-            if (ph!=0x7D || md!=0) realtimeConfigOk_=false;
+            if(mn==0 && mx==0)mask|=uint8_t(1u<<i);
+            realtimeConfigOk_ &= servo_config::ready(pinged[i],mn,mx,ph,md);
+            realtimeConfigMismatch_ |= servo_config::mismatch(mn,mx,ph,md);
         }
     }
+    multiTurnMask_ = mask;
 
     // 上电位置快照（软限位参考）；失败保持 0，JOG 侧另有新鲜度检查
-    if (syncFeedback()) {
+    const bool feedback_ok=syncFeedback();
+    if (feedback_ok) {
         for (int i = 0; i < kServoCount; ++i) bootPos_[i] = pos[i];
     }
-    return ok == kServoCount && (configure || realtimeConfigOk_);
+    return ok == kServoCount && (configure || (realtimeConfigOk_ && feedback_ok));
 }
 
 void ServoBus::shutdown() {

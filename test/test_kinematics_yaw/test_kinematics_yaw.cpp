@@ -250,8 +250,29 @@ void test_common_slack_with_one_cable_advancing_converges_from_nearby_seeds() {
         TEST_ASSERT_FALSE(below.forward(observed,seed,.5f,result));
     }
 }
+void test_l117_slack_snapshot_converges_despite_roundoff_microsteps() {
+    const yawkin::Model current(kin::Model(68.9f,16,95.75f,117));
+    // Captured at 19.33 s of the 240-count slack takeup controller regression.
+    // The previous estimate leads to tiny improvements through all 32 iterations.
+    const float observed[4]={54.357811f,54.357811f,54.3854218f,54.6891518f};
+    const yawkin::Pose previous(0.0477359109f,0.163463876f,0.48103267f);
+    for (const auto& seed : {previous,yawkin::Pose{}}) {
+        yawkin::Pose result;
+        TEST_ASSERT_TRUE(current.forward(observed,seed,4,result));
+        TEST_ASSERT_FLOAT_WITHIN(.002f,.01362f,result.x);
+        TEST_ASSERT_FLOAT_WITHIN(.002f,.16343f,result.y);
+        TEST_ASSERT_FLOAT_WITHIN(.01f,.62235f,result.yaw);
+        TEST_ASSERT_FLOAT_WITHIN(.002f,2.56676f,current.residualMax(observed,result));
+        result={9,8,7};
+        TEST_ASSERT_FALSE(current.forward(observed,seed,2,result));
+        TEST_ASSERT_EQUAL_FLOAT(9,result.x);
+        TEST_ASSERT_EQUAL_FLOAT(8,result.y);
+        TEST_ASSERT_EQUAL_FLOAT(7,result.yaw);
+    }
+}
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_l117_slack_snapshot_converges_despite_roundoff_microsteps);
     RUN_TEST(test_common_slack_with_one_cable_advancing_converges_from_nearby_seeds);
     RUN_TEST(test_positive_yaw_shortens_13_and_lengthens_24);
     RUN_TEST(test_negative_effective_lengths_and_continuous_angles);
